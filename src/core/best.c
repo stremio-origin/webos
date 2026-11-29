@@ -357,28 +357,38 @@ static struct { int capsReady, capsSure, dtsCfg, speedReady, speedOk; TvCaps cap
 
 /* ---- what the TV can show and decode ---------------------------------------------------------------- */
 static TvCaps caps; static int capsKnown = -1, capsAsking;
+static int webos_major(void);
 typedef struct { void (*cb)(const TvCaps *, void *); void *ud; } CapsWait;
 static CapsWait capsWaits[8]; static int nCapsWaits;
 const TvCaps *best_caps(void) {
   if (capsKnown < 0) { const cJSON *n = store_node("tvCaps2"); capsKnown = 0;
     if (cJSON_IsObject(n) && cJSON_GetObjectItemCaseSensitive(n, "maxRes")) { caps.maxRes = (int)js_num(n, "maxRes", 1080); caps.hdr = js_bool(n, "hdr", 0); caps.dv = js_bool(n, "dv", 0); caps.av1 = js_bool(n, "av1", 0); caps.truehd = js_bool(n, "truehd", 0); capsKnown = 1;
       caps.dts = best_learned("dts") == 1 || (best_learned("dts") < 0 && js_bool(n, "dtsCfg", 0)); } } /* the old "dts" (a guess from the webOS release) no longer counts */ /* the old "dts" (a guess from the webOS release) no longer counts */
+  if (capsKnown > 0 && best_tv_lacks_dts()) caps.dts = 0;
   return capsKnown > 0 ? &caps : NULL;
 }
 /* the learned flags sit beside the asked ones in tvCaps2 ("dtsLearned", "hlsHevcOk", "dv81Hls"): kept when the caps are asked again */
 static const char *learned_key(const char *what) { return !strcmp(what, "dts") ? "dtsLearned" : what; }
 /* Settings > Audio > DTS sound: "auto" (playback finds out), "convert" (always converted), "off" (the TV plays it) */
 int best_dts_mode(void) { const char *m = store_get("dtsMode", "auto"); return !strcmp(m, "convert") ? 1 : !strcmp(m, "off") ? 2 : 0; }
+/* LG's 2025 and later sets (webOS 25 = release 10.x, webOS 26 = 11.x: OLED C5/G5 and the like) have no DTS decoder
+   at all. Their pipeline still plays the picture of a DTS file, often with no error 200 for the sound, so "3 s of play
+   without an error" taught Auto a wrong "yes" there and nothing was ever converted again. On these sets DTS counts as
+   not decoded whatever was learned; Settings > Audio > DTS sound > Off still leaves it to the TV (a TV whose codecs
+   were restored by hand). */
+int best_tv_lacks_dts(void) { if (getenv("SB_DTS_TVHAS")) return 0; return webos_major() >= 10; }
 /* once, from this version: what the local stream taught before is forgotten (a failed restart there could end the next
-   attempt too), so each TV tries the converted stream again; what the TV taught about DTS stays */
+   attempt too), so each TV tries the converted stream again; on a set with no DTS decoder a "yes" learned for DTS goes too */
 static void learned_reset_once(void) {
   static int done; if (done) return; done = 1;
-  if (!strcmp(store_get("learnedReset", ""), "2")) return;
+  if (!strcmp(store_get("learnedReset", ""), "3")) return;
   const cJSON *o = store_node("tvCaps2");
-  if (cJSON_IsObject(o) && (cJSON_GetObjectItemCaseSensitive(o, "hlsHevcOk") || cJSON_GetObjectItemCaseSensitive(o, "dv81Hls"))) {
+  const cJSON *dl = cJSON_IsObject(o) ? cJSON_GetObjectItemCaseSensitive(o, "dtsLearned") : NULL; int dropDts = cJSON_IsTrue(dl) && best_tv_lacks_dts();
+  if (cJSON_IsObject(o) && (cJSON_GetObjectItemCaseSensitive(o, "hlsHevcOk") || cJSON_GetObjectItemCaseSensitive(o, "dv81Hls") || dropDts)) {
     cJSON *n = cJSON_Duplicate(o, 1);
-    if (n) { cJSON_DeleteItemFromObjectCaseSensitive(n, "hlsHevcOk"); cJSON_DeleteItemFromObjectCaseSensitive(n, "dv81Hls"); store_set_node("tvCaps2", n); fprintf(stderr, "[best] the local stream's lessons forgotten once: tried again\n"); } }
-  store_set("learnedReset", "2");
+    if (n) { cJSON_DeleteItemFromObjectCaseSensitive(n, "hlsHevcOk"); cJSON_DeleteItemFromObjectCaseSensitive(n, "dv81Hls"); if (dropDts) cJSON_DeleteItemFromObjectCaseSensitive(n, "dtsLearned");
+      store_set_node("tvCaps2", n); fprintf(stderr, "[best] the local stream's lessons forgotten once: tried again%s\n", dropDts ? " (and a wrong DTS yes on a set with no DTS decoder)" : ""); } }
+  store_set("learnedReset", "3");
 }
 int best_learned(const char *what) {
   learned_reset_once();
@@ -386,6 +396,7 @@ int best_learned(const char *what) {
   return cJSON_IsBool(v) ? cJSON_IsTrue(v) : -1;
 }
 void best_learn(const char *what, int yes) {
+  if (!strcmp(what, "dts") && yes && best_tv_lacks_dts()) return; /* (no decoder: a picture with no sound is not a yes) */
   if (best_learned(what) == !!yes) return;
   const cJSON *o = store_node("tvCaps2"); cJSON *n = cJSON_IsObject(o) ? cJSON_Duplicate(o, 1) : cJSON_CreateObject(); if (!n) return;
   cJSON_DeleteItemFromObjectCaseSensitive(n, learned_key(what)); cJSON_AddBoolToObject(n, learned_key(what), yes != 0); store_set_node("tvCaps2", n);
@@ -441,6 +452,7 @@ void best_caps_probe(void (*cb)(const TvCaps *c, void *ud), void *ud) {
 static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
   caps = *c; capsKnown = 1; capsAsking = 0;
   if (best_learned("dts") >= 0) caps.dts = best_learned("dts"); /* learned while the worker asked */
+  if (best_tv_lacks_dts()) caps.dts = 0;
   if (sure) { /* kept only when the TV answered: a guess serves this run only */
   cJSON *n = cJSON_CreateObject(); cJSON_AddNumberToObject(n, "maxRes", c->maxRes); cJSON_AddBoolToObject(n, "hdr", c->hdr); cJSON_AddBoolToObject(n, "dv", c->dv);
   cJSON_AddBoolToObject(n, "av1", c->av1); cJSON_AddBoolToObject(n, "truehd", c->truehd); if (dtsCfg >= 0) cJSON_AddBoolToObject(n, "dtsCfg", dtsCfg);
