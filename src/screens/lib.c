@@ -18,6 +18,7 @@
 #include "ui/sound.h"
 #include "core/hit.h"
 #include "core/coll.h"
+#include "core/tmdb.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +61,7 @@ static struct {
   /* the head: what is shown, what it replaces (held until the crossfade is over), and what comes next */
   Head cur, prev; Facts fprev; Timer1 headIn, factsIn; char hLogo[512];
   char wantId[SB_ID], shownId[SB_ID]; int wantIdx, wantStage; double wantAt, logoDeadline, metaDeadline;
+  int locLogoDone, curLoc; double locAt; /* TMDB in the app's language: the head's logo looked at; the head's words translated; when the page opened */
   LibIt remIt; int remIdx; double remAt; /* one just taken out: it fades and shrinks where it was while the ones after move back a place */
 } L;
 
@@ -154,17 +156,31 @@ static void rail_paint(int snap) {
   if (fi >= 0) pill_to(&L.pf, px[fi], RAIL_Y, pw[fi], 76); else pill_hide(&L.pf);
 }
 
+/* ---- TMDB in the app's language, as on Home: the titles kept in the Library carry the English name, poster and
+   words they were added with (issue #126: the Library was the one page left in English) ---- */
+static const TmdbLoc *lib_loc(const Item *it) { return it->id[0] && strcmp(it->type, "collection") && tmdb_wanted(it->id) ? tmdb_loc(it->type, it->id, 1) : NULL; }
+static int lib_loc_pending(const Item *it) { return it->id[0] && strcmp(it->type, "collection") && tmdb_wanted(it->id) && tmdb_state(it->type, it->id, 1) == TMDB_PENDING; }
+/* the poster a card draws: the translated one when TMDB has it (*wait: still being looked up) */
+static const char *lib_poster(const LibIt *o, char *buf, size_t cap, int *wait) {
+  if (wait) *wait = 0; if (o->ckey[0]) return o->poster;
+  const TmdbLoc *tl = lib_loc(&o->it);
+  if (tl && tl->poster && tl->poster[0]) { snprintf(buf, cap, "%s", tl->poster); char *p = strstr(buf, "/t/p/w500/"); if (p) memcpy(p, "/t/p/w342/", 10); return buf; }
+  if (!tl && wait) *wait = lib_loc_pending(&o->it);
+  return o->poster;
+}
+
 /* ---- the head: the focused title, shortly after the focus rests there ---- */
 static void head_facts(const Item *h, const cJSON *m, Facts *F) {
   const LibIt *o = NULL; for (int j = 0; j < L.nall; j++) if (!strcmp(L.all[j].it.id, h->id)) { o = &L.all[j]; break; }
-  memset(F, 0, sizeof *F);
+  memset(F, 0, sizeof *F); const TmdbLoc *tl = lib_loc(h);
   if (m) { const char *rel = js_str(m, "releaseInfo", js_str(m, "year", "")), *rt = js_str(m, "runtime", ""), *ir = js_str(m, "imdbRating", ""); char irb[16];
     { const cJSON *n = cJSON_GetObjectItemCaseSensitive(m, "imdbRating"); if (cJSON_IsNumber(n) && n->valuedouble > 0) { snprintf(irb, sizeof irb, "%.1f", n->valuedouble); ir = irb; } } /* a number too */
     snprintf(F->meta, sizeof F->meta, "%s %s %s%s", rel, rt, *ir ? "IMDb " : "", ir);
-    const cJSON *gs = js_arr(m, "genres"); if (gs) { int n = 0; const cJSON *g; cJSON_ArrayForEach(g, gs) { if (n >= 3 || !cJSON_IsString(g)) break; size_t l = strlen(F->gen); snprintf(F->gen + l, sizeof F->gen - l, "%s%s", n ? T(", ") : "", T(g->valuestring)); n++; } }
-    snprintf(F->desc, sizeof F->desc, "%s", js_str(m, "description", "")); }
+    if (tl && tl->ngenres) { for (int n = 0; n < tl->ngenres && n < 3; n++) { size_t l = strlen(F->gen); snprintf(F->gen + l, sizeof F->gen - l, "%s%s", n ? T(", ") : "", tl->genres[n]); } }
+    else { const cJSON *gs = js_arr(m, "genres"); if (gs) { int n = 0; const cJSON *g; cJSON_ArrayForEach(g, gs) { if (n >= 3 || !cJSON_IsString(g)) break; size_t l = strlen(F->gen); snprintf(F->gen + l, sizeof F->gen - l, "%s%s", n ? T(", ") : "", T(g->valuestring)); n++; } } }
+    snprintf(F->desc, sizeof F->desc, "%s", tl && tl->overview && tl->overview[0] ? tl->overview : js_str(m, "description", "")); }
   else if (o && o->ckey[0]) { char n[16], m[16]; snprintf(n, sizeof n, "%d", o->nIn); snprintf(m, sizeof m, "%d", o->nAll); snprintf(F->bits, sizeof F->bits, "%s  \xc2\xb7  %s  \xc2\xb7  %s", T("Collection"), T1("{n} titles", "n", m), T1("{n} in your Library", "n", n)); snprintf(F->desc, sizeof F->desc, "%s", o->it.description); }
-  else if (o) { char y[16] = ""; if (o->year) snprintf(y, sizeof y, "%d", o->year); snprintf(F->bits, sizeof F->bits, "%s%s%s", T(!strcmp(o->it.type, "series") ? "Series" : "Movie"), y[0] ? "  \xc2\xb7  " : "", y); }
+  else if (o) { char y[16] = ""; if (o->year) snprintf(y, sizeof y, "%d", o->year); snprintf(F->bits, sizeof F->bits, "%s%s%s", T(!strcmp(o->it.type, "series") ? "Series" : "Movie"), y[0] ? "  \xc2\xb7  " : "", y); if (tl && tl->overview && tl->overview[0]) snprintf(F->desc, sizeof F->desc, "%s", tl->overview); }
   if (o && o->cw) { if (o->left < 1) snprintf(F->lft, sizeof F->lft, "%s", T("Less than a minute left")); else { char r[32]; int mn = (int)(o->left + 0.5f); sb_fmt_runtime(mn < 1 ? 1 : mn, r, sizeof r); snprintf(F->lft, sizeof F->lft, "%s", T1("{t} left", "t", r)); } F->left = 1; F->pct = o->pct; }
   else if (o && o->done) snprintf(F->lft, sizeof F->lft, "%s", T("Watched"));
 }
@@ -187,7 +203,7 @@ static void head_ahead(int idx) {
   for (int d = -2; d <= 2; d++) { const LibIt *o = at(idx + d); if (!o) continue; char bu[512];
     if (d) { const char *b = sb_bg_mid(&o->it, bu, sizeof bu); if (b && *b) img_prefetch(b, 1280, 720); }
     if (sb_is_imdb(o->it.id)) { char lu[160]; snprintf(lu, sizeof lu, "https://images.metahub.space/logo/medium/%s/img", o->it.id); img_prefetch_pri(lu, 520, 140); } else if (o->it.logo[0]) img_prefetch_pri(o->it.logo, 520, 140);
-    meta_once(&o->it); }
+    (void)lib_loc(&o->it); /* (its translation asked now: in before the remote gets there) */ meta_once(&o->it); }
 }
 /* the text art of the posters around the focus, every way it can move next, asked for at once (at the size the
    head draws it), and again every half second while it rests (kept recently used, never evicted under it) */
@@ -208,18 +224,27 @@ static void head_tick(void) {
   { static double lgAt; if (now - lgAt > 0.5) { lgAt = now; logos_ahead(L.zone == 1 ? L.idx : 0); } }
   if (L.wantStage == 1 && now >= L.wantAt) { const LibIt *o = &L.all[L.wantIdx]; snprintf(L.shownId, sizeof L.shownId, "%s", o->it.id); L.wantStage = 2;
     if (sb_is_imdb(o->it.id)) snprintf(L.hLogo, sizeof L.hLogo, "https://images.metahub.space/logo/medium/%s/img", o->it.id); else snprintf(L.hLogo, sizeof L.hLogo, "%s", o->it.logo);
-    if (L.hLogo[0]) img_prefetch_pri(L.hLogo, 520, 140); L.logoDeadline = now + 0.7; L.metaDeadline = now + 0.45;
+    if (L.hLogo[0]) img_prefetch_pri(L.hLogo, 520, 140); L.logoDeadline = now + 0.7; L.metaDeadline = now + 0.45; L.locLogoDone = 0;
+    if (strcmp(o->it.type, "collection") && tmdb_wanted(o->it.id)) tmdb_first(o->it.type, o->it.id, 1); /* its translation ahead of the others */
     meta_once(&o->it);
     head_ahead(L.zone == 1 ? L.idx : 0);
     char bu[512], pu[512]; bg_set(sb_bg_mid(&o->it, bu, sizeof bu), 0, sb_poster_of(&o->it, pu, sizeof pu)); } /* the backdrop keeps the old one up until the new one is decoded, then crossfades */
   if (L.wantStage == 2) { const LibIt *o = &L.all[L.wantIdx];
     cJSON *m = sb_meta_cached(o->it.type, o->it.id);
-    int ready = (!L.hLogo[0] || img_loaded(L.hLogo) || img_failed(L.hLogo) || now >= L.logoDeadline) && (m || now >= L.metaDeadline); if (L.hLogo[0]) img_get(L.hLogo, 520, 140, NULL);
+    /* the logo in the app's language (TMDB) once its lookup is in, the English one meanwhile (waiting no longer than the logo does) */
+    int locWait = lib_loc_pending(&o->it) && now < L.logoDeadline;
+    if (!locWait && !L.locLogoDone) { L.locLogoDone = 1; const TmdbLoc *tl = lib_loc(&o->it);
+      if (tl && tl->logo && tl->logo[0] && strcmp(L.hLogo, tl->logo)) { snprintf(L.hLogo, sizeof L.hLogo, "%s", tl->logo); img_prefetch_pri(L.hLogo, 520, 140); if (L.logoDeadline < now + 0.5) L.logoDeadline = now + 0.5; } }
+    int ready = !locWait && L.locLogoDone && (!L.hLogo[0] || img_loaded(L.hLogo) || img_failed(L.hLogo) || now >= L.logoDeadline) && (m || now >= L.metaDeadline); if (L.hLogo[0]) img_get(L.hLogo, 520, 140, NULL);
     if (ready) { L.wantStage = 0; L.wantId[0] = 0; if (L.hLogo[0] && !img_loaded(L.hLogo)) L.hLogo[0] = 0; /* too late: the name */
       /* the title shown so far stays and fades out while the new one fades in over it (0.35 s, the page's 'ease') */
       float k = L.headIn.on ? timer_x(&L.headIn) : 1; if (L.cur.on && k > 0.5f) L.prev = L.cur; /* (mid-crossfade: the one most seen stays) */
-      L.cur.it = o->it; L.cur.on = 1; snprintf(L.cur.logo, sizeof L.cur.logo, "%s", L.hLogo); head_facts(&o->it, m, &L.cur.f); L.factsIn.on = 0;
+      L.cur.it = o->it; L.cur.on = 1; { const TmdbLoc *tl = lib_loc(&o->it); if (tl && tl->name && tl->name[0]) snprintf(L.cur.it.name, sizeof L.cur.it.name, "%s", tl->name); L.curLoc = tl || !lib_loc_pending(&o->it); } snprintf(L.cur.logo, sizeof L.cur.logo, "%s", L.hLogo); head_facts(&o->it, m, &L.cur.f); L.factsIn.on = 0;
       timer_start(&L.headIn, 0.35f); } }
+  /* the translation came after the title showed: its words crossfade in, as the details do */
+  if (L.cur.on && !L.curLoc && !L.wantStage && !lib_loc_pending(&L.cur.it)) { L.curLoc = 1; const TmdbLoc *tl = lib_loc(&L.cur.it);
+    if (tl) { if (tl->name && tl->name[0]) snprintf(L.cur.it.name, sizeof L.cur.it.name, "%s", tl->name);
+      Facts F; head_facts(&L.cur.it, sb_meta_cached(L.cur.it.type, L.cur.it.id), &F); if (memcmp(&F, &L.cur.f, FACTS_WORDS)) { L.fprev = L.cur.f; L.cur.f = F; timer_start(&L.factsIn, 0.35f); } } }
 }
 
 /* ---- the screen ---- */
@@ -231,7 +256,7 @@ static void paint(void) { rail_paint(0); head_want();
 static void enter(const void *p) {
   (void)p; int keep = L.built && L.ver == lib_version(); if (!L.built) L.zone = 1; /* the first visit opens on the grid */ L.built = 1;
   if (!keep) { L.ver = lib_version(); load(); coll_cards(); L.collVer = coll_version(); render(); }
-  L.pc.dur = L.ps.dur = L.pf.dur = GLIDE_DUR; L.cur.on = L.cur.on && L.shownId[0]; L.prev.on = 0; L.headIn.on = L.factsIn.on = 0; rail_paint(1);
+  L.locAt = app_now(); L.pc.dur = L.ps.dur = L.pf.dur = GLIDE_DUR; L.cur.on = L.cur.on && L.shownId[0]; L.prev.on = 0; L.headIn.on = L.factsIn.on = 0; rail_paint(1);
   if (!L.n) { L.zone = 0; L.ri = L.tab; }
   L.fcur = L.fold = -1; paint(); tween_set(&L.gridY, L.gridY.to);
   timer_start(&L.gridIn, 0.3f + 0.12f); if (L.cur.on) timer_start(&L.headIn, 0.35f); /* every visit: the cards rise in and the head fades up again, not only the first */
@@ -243,7 +268,7 @@ int lib_warm(void) {
   if (!L.built) { L.zone = 1; L.built = 1; L.ver = lib_version(); load(); coll_cards(); L.collVer = coll_version(); render(); return 0; }
   int ok = 1;
   if (img_budget_mb() < 80) { const LibIt *o = at(0); if (o) head_ahead(0); return !o || sb_meta_cached(o->it.type, o->it.id) != NULL; } /* a small picture budget: the data only (see board_warm) */
-  for (int i = 0; i < COLS * 2 && i < L.n; i++) { const char *src = at(i)->poster; if (!src[0]) continue;
+  for (int i = 0; i < COLS * 2 && i < L.n; i++) { char lb[512]; const char *src = lib_poster(at(i), lb, sizeof lb, NULL); if (!src[0]) continue;
     img_get_shaped(src, (int)LW, (int)LH, CARD_R, 0); if (!img_shaped_loaded(src, (int)LW, (int)LH, CARD_R, 0) && !img_shaped_failed(src, (int)LW, (int)LH, CARD_R, 0)) ok = 0; }
   const LibIt *o = at(0); if (!o) return ok;
   char bu[512]; const char *b = sb_bg_mid(&o->it, bu, sizeof bu); if (b && *b) { img_get(b, 1280, 720, NULL); if (!img_loaded(b) && !img_failed(b)) ok = 0; }
@@ -291,8 +316,10 @@ static float col_x(int c) { float x = GRID_X + c * LSTEP; return app_rtl() ? SB_
 static void rail_focus(int i, int b) { (void)b; int was = topNav.active; topNav.active = 0; if (was || L.zone != 0 || L.ri != i) { L.zone = 0; L.ri = i; paint(); } }
 static void card_focus(int i, int b) { (void)b; int was = topNav.active; topNav.active = 0; if (was || L.zone != 1 || L.idx != i) { L.zone = 1; L.idx = i; paint(); } }
 static void draw_card(const LibIt *o, float x, float y, int load) {
-  const char *src = o->poster; GLuint t = src[0] && (load || img_shaped_loaded(src, (int)LW, (int)LH, CARD_R, 0)) ? img_get_shaped(src, (int)LW, (int)LH, CARD_R, 0) : 0;
-  int failed = !t && (!src[0] || img_shaped_failed(src, (int)LW, (int)LH, CARD_R, 0));
+  char lb[512]; int wait; const char *src = lib_poster(o, lb, sizeof lb, &wait);
+  if (wait && app_now() - L.locAt < 3) src = ""; /* its translated poster on its way (3 s at most after the page opens): the waiting look, not the English one first */
+  GLuint t = src[0] && (load || img_shaped_loaded(src, (int)LW, (int)LH, CARD_R, 0)) ? img_get_shaped(src, (int)LW, (int)LH, CARD_R, 0) : 0;
+  int failed = !t && !(wait && !src[0]) && (!src[0] || img_shaped_failed(src, (int)LW, (int)LH, CARD_R, 0));
   if (!failed) ph_picture(t, x, y, LW, LH, CARD_R, WHITE_A(255)); /* the waiting look until the poster has faded in over it (corners are in the picture) */
   else card_standin(&o->it, x, y, LW, LH, CARD_R, 0, 0); /* the art failed: its stand-in, never an empty card */
   if (o->done) { float bx = app_rtl() ? x + 12 : x + LW - 12 - 46; gfx_shadow(bx, y + 14, 46, 46, 23, 10, BLACK_A(140)); gfx_circle(bx + 23, y + 12 + 23, 23, acc_a(0.96f)); icon_draw("check", bx + 9, y + 12 + 9, 28, WHITE_A(255)); }

@@ -138,6 +138,9 @@ static int lang_opts(void) {
   for (int i = 0; i < langOpt.nopts && n < 42; i++) { Setting *s = &langS[n++]; char k[24], lb[96]; snprintf(k, sizeof k, "__lang:%s", langOpt.opts[i].v);
     if (!strcmp(langOpt.opts[i].v, "auto")) snprintf(lb, sizeof lb, "%s", T1("Auto ({lang})", "lang", i18n_lang_name(i18n_tv_lang()))); else snprintf(lb, sizeof lb, "%s", langOpt.opts[i].lb);
     set_act(s, k, lb, ""); s->raw = 1; }
+  /* Spanish: Spain's titles and descriptions (es-ES) or Latin America's (es-MX), issue #126 */
+  if (!strcmp(i18n_lang(), "es")) { static const Opt MES[] = { { "auto", "Auto" }, { "es-ES", "Spain" }, { "es-MX", "Latin America" } };
+    set_s(&langS[n++], "metaEs", "Spanish titles and descriptions", "Titles, descriptions, posters and episodes in Spain's Spanish or Latin America's. Auto follows the TV's region", MES, 3, "auto"); }
   if (!tmdb_builtin()) set_act(&langS[n++], "__keys", "Titles and descriptions", tmdbOn ? "In the app\xe2\x80\x99s language, from TMDB (under Keys)" : "Only in English. Add a TMDB key under Keys");
   return n;
 }
@@ -343,6 +346,7 @@ int settings_apply_pref(const char *k, const char *v) {
   if (!strcmp(k, "bingeWatch")) store_set("enableNextVideo", v);
   if (!strcmp(k, "p2pTcpOnly")) p2p_connections_changed();
   if (!strcmp(k, "bgTrailer") || !strcmp(k, "seekPreviews")) play_layout();
+  if (!strcmp(k, "metaEs")) board_invalidate();
   if (!strcmp(k, "accent")) accent_apply();
   return 1;
 }
@@ -366,6 +370,7 @@ static void set_val(Setting *o, const char *v, int dir) {
   if (!strcmp(o->k, "defaultAudioTrack")) store_set("enableDefaultAudioTrack", strcmp(v, "orig") ? "true" : "false"); /* (a language: picked by itself; Original: the film's own. Kept for the phone's remote and older builds) */
   if (!strcmp(o->k, "bgTrailer") || !strcmp(o->k, "seekPreviews")) play_layout(); /* its volume row comes and goes with it, right under it */
   if (!strcmp(o->k, "traktRows") || !strcmp(o->k, "traktMarks") || !strcmp(o->k, "traktCw")) board_invalidate(); /* Trakt's rows come and go on Home */
+  if (!strcmp(o->k, "metaEs")) board_invalidate(); /* (TMDB's titles asked again in the other Spanish: tmdb.c sees the new language) */
   if (!strncmp(o->k, "adOn_", 5)) { board_invalidate(); cats[5].n = addon_opts(); return; } /* an addon on/off here: rows, metadata and streams follow */
   if (!strcmp(o->k, "bingeWatch")) store_set("enableNextVideo", v);
   if (!strcmp(o->k, "p2pTcpOnly")) p2p_connections_changed();
