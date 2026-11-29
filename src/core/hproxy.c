@@ -207,7 +207,7 @@ void hls_conv_eac3(int on) { convEac3 = on; }
 void hls_conv_start(const char *url, int audioOrd, int flags) {
   hls_conv_stop(); if (convEac3 && !(flags & HC_COPYAUDIO)) flags |= HC_EAC3; /* (a library without E-AC3 makes AC3 all the same) */
   Conv *c = calloc(1, sizeof *c); if (!c) return;
-  snprintf(c->rd.url, sizeof c->rd.url, "%s", url); c->rd.size = -1; c->running = -100; c->ord = audioOrd; c->flags = (flags & HC_NOINDEX ? SBD_NOINDEX : 0) | (flags & HC_DV81 ? SBD_DV81 : 0) | (flags & HC_COPYAUDIO ? SBD_COPYAUDIO : 0) | (flags & HC_EAC3 ? SBD_EAC3 : 0); c->refs = 2; c->t0 = mono_s(); pthread_mutex_init(&c->runMu, NULL);
+  snprintf(c->rd.url, sizeof c->rd.url, "%s", url); c->rd.size = -1; c->running = -100; c->ord = audioOrd; c->flags = (flags & HC_NOINDEX ? SBD_NOINDEX : 0) | (flags & HC_DV81 ? SBD_DV81 : 0) | (flags & HC_COPYAUDIO ? SBD_COPYAUDIO : 0) | (flags & HC_EAC3 ? SBD_EAC3 : 0) | (flags & HC_NODV ? SBD_NODV : 0); c->refs = 2; c->t0 = mono_s(); pthread_mutex_init(&c->runMu, NULL);
   if (!start()) { c->state = -1; snprintf(c->err, sizeof c->err, "no local server"); }
   pthread_mutex_lock(&mu); c->id = ++convN; conv = c; pthread_mutex_unlock(&mu);
   if (c->state < 0) { conv_unref(c); return; }

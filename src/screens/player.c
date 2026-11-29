@@ -840,6 +840,8 @@ static void auto_audio(void) {
    Not for a stream that isn't a plain http file, nor HEVC where this TV showed it can't play it from HLS. tvIdx: the
    track in the TV's list (the same order as the file's), -1 the first DTS / TrueHD one. 1 started */
 static int dv7_wanted(void);
+static int dv_flags(int prof);
+static const char *dv_how(int prof);
 static int dts_convert(int tvIdx, const char *why) {
   if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available()) return 0;
   char vc[32] = ""; int hevc = mkv_video_codec(mkv, vc, sizeof vc) ? strstr(vc, "HEVC") != NULL : has_word(P.sname, "hevc") || has_word(P.sname, "x265") || has_word(P.sname, "h265");
@@ -850,8 +852,8 @@ static int dts_convert(int tvIdx, const char *why) {
   if (ord >= m || (ord >= 0 && !aud_kind(ma[ord].codec))) ord = -1; /* (the TV's list and the file's disagree: the first DTS / TrueHD one) */
   P.dts.conv = 1; P.dts.convOrd = ord; P.dts.hevc = hevc; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
   P.dts.dv = dv7_wanted(); P.dts.copyA = 0; P.dts.dvTried = 1; /* a profile 7 picture: 8.1 in the same run */
-  hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (P.dts.dv == 7 ? HC_DV81 : 0));
-  fprintf(stderr, "[dts] path c: converting audio track %d (%s, %s%s) at %.0f s\n", ord, why, hevc ? "HEVC" : vc[0] ? vc : "video", P.dts.dv == 7 ? ", Dolby Vision 7 as 8.1" : P.dts.dv ? ", Dolby Vision kept" : "", P.dts.convAt);
+  hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | dv_flags(P.dts.dv));
+  fprintf(stderr, "[dts] path c: converting audio track %d (%s, %s%s%s) at %.0f s\n", ord, why, hevc ? "HEVC" : vc[0] ? vc : "video", P.dts.dv ? ", Dolby Vision " : "", P.dts.dv ? dv_how(P.dts.dv) : "", P.dts.convAt);
   toast(T("Converting the sound for this TV…"), 4000, NULL);
   return 1;
 }
@@ -862,9 +864,20 @@ static int dts_convert(int tvIdx, const char *why) {
    says profile 7, on a TV with Dolby Vision, with the setting on, and unless this TV has shown that HEVC from local
    HLS fails or that the converted picture still shows as HDR10. Anything that fails plays the file as before.
    A profile 8 or 5 picture in Matroska (web copies) goes the same way with its RPU as it is: the TV showed it as HDR10 ---- */
+/* Settings > Playback > HDR picture (hdrMode), on a TV with Dolby Vision:
+   - auto: as before (Dolby Vision where the converted picture showed as such, what this TV taught kept);
+   - dv: Dolby Vision whenever the file has it (7 as 8.1, 8 and 5 as they are), whatever this TV taught;
+   - hdr10: a Dolby Vision 7 or 8 picture as its HDR10 base alone (RPU and enhancement layer dropped: the TV's own
+     HDR10 processing); profile 5 has no HDR10 picture (its colours would be wrong): it stays Dolby Vision;
+   - original: the file as it is, nothing converted for its picture (the old "Dolby Vision for Blu-ray copies" off).
+   SDR is not offered: HDR to SDR takes decoding and encoding the picture again (tone mapping), past what the TV can */
+static const char *hdr_mode(void) { const char *m = store_get("hdrMode", ""); if (*m) return m; return !strcmp(store_get("dv7Convert", "true"), "false") ? "original" : "auto"; }
+static int dv_flags(int prof) { if (!prof) return 0; if (!strcmp(hdr_mode(), "hdr10") && (prof == 7 || prof == 8)) return HC_NODV; return prof == 7 ? HC_DV81 : 0; }
+static const char *dv_how(int prof) { int f = dv_flags(prof); return f == HC_NODV ? "as HDR10 (its Dolby Vision dropped)" : f == HC_DV81 ? "as 8.1" : "as it is, its Dolby Vision kept"; }
 static int dv7_wanted(void) {
   if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available()) return 0;
-  if (!strcmp(store_get("dv7Convert", "true"), "false") || best_learned("hlsHevcOk") == 0 || best_learned("dv81Hls") == 0) return 0;
+  const char *hm = hdr_mode(); if (!strcmp(hm, "original")) return 0;
+  if (!strcmp(hm, "auto") && (best_learned("hlsHevcOk") == 0 || best_learned("dv81Hls") == 0)) return 0;
   const TvCaps *c = best_caps(); if (!c || !c->dv) return 0;
   int el = 0, p = mkv_dovi(mkv, &el); return p == 7 || ((p == 8 || p == 5) && !el) ? p : 0; /* 8 and 5 (web copies) too: from a Matroska file the TV showed them as HDR10 */
 }
@@ -889,22 +902,24 @@ static int dv7_audio(int *copy) {
 }
 static int conv_flags(int ord) { /* another audio track while converting */
   MkvAudio ma[16]; int m = mkv_audio_tracks(mkv, ma, 16), copy = P.dts.dv && ord >= 0 && ord < m && !mkv_aud_bad(&ma[ord]) && aud_copyable(ma[ord].codec);
-  return (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (P.dts.dv == 7 ? HC_DV81 : 0) | (copy ? HC_COPYAUDIO : 0);
+  return (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | dv_flags(P.dts.dv) | (copy ? HC_COPYAUDIO : 0);
 }
 static int dv7_convert(const char *why) {
   int prof = P.dts.conv || P.dts.dvTried ? 0 : dv7_wanted(); if (!prof) return 0;
   P.dts.dvTried = 1; int copy = 1, ord = dv7_audio(&copy);
   if (ord < 0) { fprintf(stderr, "[dv] profile %d, but no audio track can go with it: played as it is\n", prof); return 0; }
   P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = prof; P.dts.copyA = copy; P.dts.hevc = 1; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
-  hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (prof == 7 ? HC_DV81 : 0) | (copy ? HC_COPYAUDIO : 0));
-  fprintf(stderr, "[dv] profile %d (%s): the picture %s, audio track %d %s, from %.0f s\n", prof, why, prof == 7 ? "as 8.1" : "as it is, its Dolby Vision kept", ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
+  hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | dv_flags(prof) | (copy ? HC_COPYAUDIO : 0));
+  fprintf(stderr, "[dv] profile %d (%s, HDR picture: %s): the picture %s, audio track %d %s, from %.0f s\n", prof, why, hdr_mode(), dv_how(prof), ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
+  if (prof == 5 && !strcmp(hdr_mode(), "hdr10")) toast(T("This film has only Dolby Vision: no HDR10 picture to show"), 5000, NULL);
   return 1;
 }
 /* A stream whose text says Dolby Vision from a Blu-ray (a remux, FEL / MEL) or in a Matroska file, on a TV with Dolby Vision:
    the first load waits for the file's head (a moment), so its picture starts converted instead of switching after a second */
 static int dv7_defer_wanted(void) {
   if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available()) return 0;
-  if (!strcmp(store_get("dv7Convert", "true"), "false") || best_learned("hlsHevcOk") == 0 || best_learned("dv81Hls") == 0) return 0;
+  const char *hm = hdr_mode(); if (!strcmp(hm, "original")) return 0;
+  if (!strcmp(hm, "auto") && (best_learned("hlsHevcOk") == 0 || best_learned("dv81Hls") == 0)) return 0;
   const TvCaps *c = best_caps(); if (!c || !c->dv) return 0;
   char l[1100]; snprintf(l, sizeof l, "%s %s", P.sname, P.st.filename); for (char *q = l; *q; q++) *q = (char)tolower((unsigned char)*q);
   int dv = has_word(l, "dv") || has_word(l, "dovi") || strstr(l, "dolby vision") || has_word(l, "dolbyvision");
@@ -964,7 +979,7 @@ static void dts_conv_tick(void) {
   }
   if (P.dts.conv == 2 && P.dts.hevc && best_learned("hlsHevcOk") < 0) { /* HEVC in local HLS: plays here or not, learned once */
     if (video_state() == VID_PLAYING && video_live()) { if (!P.dts.okAt) P.dts.okAt = now_(); else if (now_() - P.dts.okAt >= 3) best_learn("hlsHevcOk", 1); } else P.dts.okAt = 0; }
-  if (P.dts.conv == 2 && P.dts.dv && !P.dts.dvSeen) { /* the converted picture: Dolby Vision on screen, or HDR10 all the same (then not converted again here) */
+  if (P.dts.conv == 2 && P.dts.dv && dv_flags(P.dts.dv) != HC_NODV && !P.dts.dvSeen) { /* the converted picture: Dolby Vision on screen, or HDR10 all the same (then not converted again here); (HDR10 asked for: nothing to learn) */
     if (video_state() == VID_PLAYING && video_live()) { if (!P.dts.dvAt) P.dts.dvAt = now_();
       else if (now_() - P.dts.dvAt >= 3) { char h[32]; if (video_hdr(h, sizeof h)) { P.dts.dvSeen = 1; int yes = strcasestr(h, "dolby") != NULL;
           fprintf(stderr, "[dv] the TV shows the converted picture as %s\n", h); if (yes || strcasestr(h, "hdr")) best_learn("dv81Hls", yes); }
@@ -975,7 +990,8 @@ static void dts_conv_failed(const char *why) { /* the converted stream didn't pl
   fprintf(stderr, "[dts] the converted stream didn't play (%s)\n", why);
   video_unload(); /* first: the TV let go of the stream, so what it still asks of it (gone once the run stops) is not taken for this attempt's error */
   if (P.dts.dv) { /* the converted picture: not converted again on this TV; from here the file as it is, or (DTS) the sound alone converted */
-    best_learn("dv81Hls", 0); hls_conv_stop(); P.dts.dv = 0;
+    if (dv_flags(P.dts.dv) != HC_NODV && !strcmp(hdr_mode(), "auto")) best_learn("dv81Hls", 0); /* (only Auto learns: Dolby Vision or HDR10 asked for teach nothing) */
+    hls_conv_stop(); P.dts.dv = 0;
     double at = P.lastPos > 1 ? P.lastPos : P.dts.convAt; P.startAt = at > 1 ? at : P.startAt; P.live = 0; P.liveT0 = 0; P.didResume = 0; P.curAud = -1;
     if (P.dts.copyA) { P.dts.conv = 0; video_load(P.url); return; }
     P.dts.conv = 1; P.dts.convAt = P.startAt; P.dts.convT0 = now_(); hls_conv_start(P.url, P.dts.convOrd, conv_flags(P.dts.convOrd));

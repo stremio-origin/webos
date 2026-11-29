@@ -236,7 +236,10 @@ static void build(void) {
   set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3, "fit");
   set_s(&playBase[3], "bgTrailer", "Background trailers", "A trailer plays behind Home after a few seconds", OO, 2, "true");
   set_s(&playBase[4], "autoBest", "Play the best stream automatically", "", OO, 2, "false");
-  set_s(&playBase[7], "dv7Convert", "Dolby Vision for Blu-ray copies", "Their picture is converted on this TV so it shows in Dolby Vision, not HDR10", OO, 2, "true");
+  /* the HDR picture (player.c hdr_mode), on a TV with Dolby Vision: in place of the old switch, its Off kept as Original */
+  { static const Opt HDRM[] = { { "auto", "Auto" }, { "dv", "Dolby Vision" }, { "hdr10", "HDR10" }, { "original", "Original" } };
+    if (!store_get("hdrMode", "")[0] && !strcmp(store_get("dv7Convert", "true"), "false")) store_set("hdrMode", "original");
+    set_s(&playBase[7], "hdrMode", "HDR picture", "Dolby Vision or HDR10 for films that have both (converted on this TV). Original: the file as it is", HDRM, 4, "auto"); }
   set_s(&playBase[6], "bgTrailerVol", "Volume", "The sound comes up softly to this level", SVOL, 10, "70"); playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
   usb_row();
   set_s(&subsS[0], "subsLang", "Default subtitles", "Chosen by itself when a film starts", LANG_OPTS, NLANGOPTS, "eng");
