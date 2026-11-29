@@ -1,7 +1,7 @@
 /* libsbdts: a file whose only sound the TV can't decode (DTS, TrueHD) as MPEG-TS the TV's own player takes, made as
    it is asked for. The video is copied packet for packet (Matroska's length-prefixed H.264 / HEVC turned into start
    codes); one audio track is decoded (DTS: the core only, never the lossless extension; TrueHD: its 5.1 downmix) and
-   encoded as AC3, 5.1 at 640 kb/s (2.0 at 256 kb/s from a stereo source).
+   encoded as AC3, or with SBD_EAC3 as E-AC3 (Dolby Digital Plus), 5.1 at 640 kb/s (2.0 at 256 kb/s from a stereo source).
 
    - Segments come from the keyframe index (Matroska's Cues): keyframes grouped to about 2 s or more. A segment that
      follows the one made last continues the same reading, encoders and muxer; any other starts over with a seek.
@@ -62,7 +62,7 @@ struct SbdSrc {
   int vEof, aEof, needKey; double keyAt;
   int64_t grid; int gridOn; double audioFrom;
   size_t peak; sbd_stats *st;
-  int copyA, dv81; uint8_t desc[16]; int descLen; /* desc: the video's PMT descriptors (Dolby Vision), descLen 0 none */
+  int copyA, dv81, eac3; uint8_t desc[16]; int descLen; /* desc: the video's PMT descriptors (Dolby Vision), descLen 0 none */
   uint8_t *nal; size_t nalCap; uint8_t tsb[188 * 2]; int tsc; uint8_t *wb; int wbCap;
 };
 
@@ -287,12 +287,18 @@ static int write_pkt(SbdSrc *s, AVPacket *p, int video) {
 }
 
 /* ---- opening ---- */
-static int enc_open(SbdSrc *s, char *err, int errn) { /* AC3 (its float encoder: planar float in), 5.1 at 640 kb/s or 2.0 at 256 */
-  avcodec_free_context(&s->enc); const AVCodec *ec = avcodec_find_encoder(AV_CODEC_ID_AC3); if (!ec || !(s->enc = avcodec_alloc_context3(ec))) { snprintf(err, errn, "no AC3 encoder"); return -1; }
+/* AC3 (its float encoder: planar float in), 5.1 at 640 kb/s or 2.0 at 256; with SBD_EAC3 the same as E-AC3 (Dolby
+   Digital Plus: an LG C5 sent AC3 from this stream to its receiver as stereo PCM, while a file's own E-AC3 went through) */
+static int enc_open(SbdSrc *s, char *err, int errn) {
+  avcodec_free_context(&s->enc); const AVCodec *ec = s->eac3 ? avcodec_find_encoder(AV_CODEC_ID_EAC3) : NULL;
+  if (!ec) { s->eac3 = 0; ec = avcodec_find_encoder(AV_CODEC_ID_AC3); }
+  if (!ec || !(s->enc = avcodec_alloc_context3(ec))) { snprintf(err, errn, "no AC3 encoder"); return -1; }
   s->enc->sample_rate = s->outRate; s->enc->sample_fmt = AV_SAMPLE_FMT_FLTP; s->enc->time_base = (AVRational){ 1, s->outRate };
   AVChannelLayout five = AV_CHANNEL_LAYOUT_5POINT1, two = AV_CHANNEL_LAYOUT_STEREO; av_channel_layout_copy(&s->enc->ch_layout, s->info.outCh >= 6 ? &five : &two);
   s->enc->bit_rate = s->info.outCh >= 6 ? 640000 : 256000;
-  int r = avcodec_open2(s->enc, ec, NULL); if (r < 0) { say(err, errn, "AC3 encoder", r); return -1; }
+  int r = avcodec_open2(s->enc, ec, NULL);
+  if (r < 0 && s->eac3) { s->eac3 = 0; return enc_open(s, err, errn); } /* (E-AC3 refused: AC3 as before) */
+  if (r < 0) { say(err, errn, "AC3 encoder", r); return -1; }
   return 0;
 }
 static void src_free(SbdSrc *s) {
@@ -351,6 +357,7 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
   else av_dict_set(&o, "downmix", "5.1(side)", 0);                                    /* TrueHD: its own 5.1 presentation, not the 7.1 / objects one */
   if ((r = avcodec_open2(s->dec, dc, &o)) < 0) { av_dict_free(&o); say(err, errn, "sound decoder", r); goto fail; } av_dict_free(&o);
   int ir = A->codecpar->sample_rate; s->outRate = ir == 48000 || ir == 44100 || ir == 32000 ? ir : 48000; s->info.outCh = six ? 6 : 2;
+  s->eac3 = !!(flags & SBD_EAC3);
   if (enc_open(s, err, errn) < 0) goto fail;
   s->fifo = av_audio_fifo_alloc(s->enc->sample_fmt, s->enc->ch_layout.nb_channels, s->enc->frame_size * 4);
   s->fr = av_frame_alloc(); s->ef = av_frame_alloc(); s->cv = av_frame_alloc(); s->pk = av_packet_alloc();
@@ -377,7 +384,7 @@ index:
   snprintf(s->info.vcodec, sizeof s->info.vcodec, "%s", avcodec_get_name(V->codecpar->codec_id)); snprintf(s->info.acodec, sizeof s->info.acodec, "%s", avcodec_get_name(A->codecpar->codec_id));
   { char pic[40] = ""; if (s->dv81) snprintf(pic, sizeof pic, "Dolby Vision 7 as 8.1, "); else if (s->info.dvOut) snprintf(pic, sizeof pic, "Dolby Vision %d, ", s->info.dvOut);
     if (s->copyA) snprintf(s->info.path, sizeof s->info.path, "%s%s %d ch copied", pic, avcodec_get_name(A->codecpar->codec_id), s->info.outCh);
-    else snprintf(s->info.path, sizeof s->info.path, "%s%s decoded, AC3 %s %d kb/s", pic, A->codecpar->codec_id == AV_CODEC_ID_DTS ? "DTS core" : "TrueHD 5.1", s->info.outCh >= 6 ? "5.1" : "2.0", s->info.outKbps); }
+    else snprintf(s->info.path, sizeof s->info.path, "%s%s decoded, %s %s %d kb/s", pic, A->codecpar->codec_id == AV_CODEC_ID_DTS ? "DTS core" : "TrueHD 5.1", s->eac3 ? "E-AC3" : "AC3", s->info.outCh >= 6 ? "5.1" : "2.0", s->info.outKbps); }
   return s;
 fail:
   src_free(s); return NULL;
@@ -479,7 +486,7 @@ static int sbd_run(SbdSrc *s, int seg, double from, sbd_write w, void *ud, volat
 }
 static void sbd_close(SbdSrc *s) { if (s) src_free(s); }
 static int sbd_api_v(void) { return SBD_API_VERSION; }
-static const char *sbd_version(void) { static char v[64]; snprintf(v, sizeof v, "FFmpeg %s", av_version_info()); return v; }
+static const char *sbd_version(void) { static char v[64]; snprintf(v, sizeof v, "FFmpeg %s, E-AC3%s", av_version_info(), avcodec_find_encoder(AV_CODEC_ID_EAC3) ? "" : " missing"); return v; }
 static const sbd_api API_ = { sbd_api_v, sbd_version, sbd_open, sbd_info_of, sbd_seg_start, sbd_seg_dur, sbd_run, sbd_close };
 API const sbd_api *sbd_get(void) { return &API_; }
 

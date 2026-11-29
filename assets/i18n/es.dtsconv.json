@@ -1,0 +1,8 @@
+{
+  "Converted sound: delivery": "Sonido convertido: entrega",
+  "Auto: as a file on TVs with no DTS decoder, so a receiver gets 5.1. HLS if a film doesn't start": "Auto: como archivo en las TV sin decodificador DTS, para que el receptor reciba 5.1. HLS si una película no arranca",
+  "Converted sound: format": "Sonido convertido: formato",
+  "What DTS and TrueHD become: both 5.1": "En qué se convierten DTS y TrueHD: ambos en 5.1",
+  "Converted sound: signalling": "Sonido convertido: señalización",
+  "How the stream announces the sound: DVB (Europe and most of the world) or ATSC (North America, Korea)": "Cómo anuncia el sonido la emisión: DVB (Europa y casi todo el mundo) o ATSC (Norteamérica y Corea)"
+}
