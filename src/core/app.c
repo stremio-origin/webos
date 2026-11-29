@@ -829,7 +829,11 @@ static void key_core(int k, int down, int repeat);
 static struct { int on; float x, y; Hit hv; int hasHv; float hx, hy; double movedAt; int down, downAct; Hit act; double okKeyAt, clickAt, wheelAt; int eatUp, eatOk, arrowHid; double arrowAt; int anchor; float ax, ay; double tremAt; int dirty; double activeAt; int tvHid, okPtr; } PTR;
 static void ptr_show(void) { PTR.arrowHid = 0; PTR.activeAt = NOW; if (PTR.tvHid) { PTR.tvHid = 0; plat_pointer_visible(1); } if (PTR.on) return; PTR.on = 1; PTR.hasHv = 0; }
 static void ptr_hide(void) { if (!PTR.on) return; PTR.on = 0; PTR.hasHv = 0; }
-static void ptr_put_away(void) { int was = PTR.on; ptr_hide(); if (was && !PTR.tvHid) { PTR.tvHid = 1; plat_pointer_visible(0); } } /* the TV's own pointer too, as its own apps do (the app's state alone left it on screen) */
+/* put away: the app's pointer only. The TV's own cursor is never disabled here (issue #89): on many webOS SDLs (4.5,
+   10.x) SDL_ShowCursor(SDL_DISABLE) also stops every motion and CURSOR_SHOW from reaching the app, so ptr_show() never
+   ran again and the pointer was gone for good (only the arrows worked) until the app went to the background and back.
+   The TV hides its cursor by itself: on an arrow key and after 5 s still (SDL_HINT_WEBOS_CURSOR_SLEEP_TIME) */
+static void ptr_put_away(void) { ptr_hide(); }
 void app_pointer_rest(void) { if (PTR.on && !PTR.down) ptr_put_away(); } /* the film's controls faded by themselves: the pointer goes with them */
 #define PTR_IDLE 5.0 /* a hand held still this long: the pointer goes away, as on the TV's own screens */
 static void ptr_idle(void) { if (PTR.on && !PTR.down && NOW - PTR.activeAt > PTR_IDLE) ptr_put_away(); } /* (never while a press is held: a long press, the seek bar dragged) */
@@ -846,7 +850,10 @@ static void ptr_settle(double now) { if (!PTR.hasHv) return; const Hit *h = hit_
    for it: a hand resting on the remote moved the controls about) */
 static double ptrHushAt;
 static void ptr_hush(void) { PTR.on = 0; PTR.hasHv = 0; if (!PTR.tvHid || NOW - ptrHushAt > 1) { ptrHushAt = NOW; PTR.tvHid = 1; plat_pointer_visible(0); } }
-static void ptr_frame(void) { if (player_open()) { if (PTR.on) ptr_hush(); PTR.dirty = 0; return; } if (!PTR.on || !PTR.dirty) return; PTR.dirty = 0; double now = NOW;
+/* the film closed: the TV's cursor, disabled over it, enabled again at once (its motion events stop while it is
+   disabled, so waiting for a movement to bring it back would wait for ever; the TV puts it to sleep by itself) */
+static void ptr_unhush(void) { if (!PTR.tvHid) return; PTR.tvHid = 0; ptrHushAt = 0; plat_pointer_visible(1); }
+static void ptr_frame(void) { if (player_open()) { if (PTR.on) ptr_hush(); PTR.dirty = 0; return; } ptr_unhush(); if (!PTR.on || !PTR.dirty) return; PTR.dirty = 0; double now = NOW;
   if (PTR.down) return; /* pressed: a hand's tremble must not move the press onto the next card */
   ptr_settle(now); const Hit *d = hit_at(PTR.x, PTR.y);
   if (topNav.active && !(d && d->nav)) ptr_nav_back();
@@ -875,7 +882,9 @@ void app_pointer_button(int down, float x, float y) {
 }
 /* the wheel = the Up/Down arrows (Left/Right for a sideways wheel), one per notch; it leaves the pointer out */
 void app_pointer_wheel(float dx, float dy) { double now = NOW; if (saver_on()) return; if (now - PTR.wheelAt < PTR_WHEEL || (!dx && !dy)) return; PTR.wheelAt = now; idle_touch(); int k = dy > 0 ? K_UP : dy < 0 ? K_DOWN : dx > 0 ? K_RIGHT : K_LEFT; key_core(app_mirror_key(k), 1, 0); key_core(k, 0, 0); }
-void app_pointer_system(int show) { if (!show) { ptr_hide(); return; } if (player_open()) { ptr_hush(); return; } if (PTR.arrowHid) return; ptr_show(); }
+/* the TV's own notice that its cursor came out (a real movement or a shake, by its own threshold): believed even after an
+   arrow key once the arrow's first moment has passed (before, an arrow's CURSOR_SHOW could be lost for good, issue #89) */
+void app_pointer_system(int show) { if (!show) { ptr_hide(); return; } if (player_open()) { ptr_hush(); return; } if (PTR.arrowHid && NOW - PTR.arrowAt < PTR_ARROW_WIN) return; ptr_show(); PTR.dirty = 1; }
 void app_key(int k, int down, int repeat) {
   if (k == K_CURSOR_SHOW || k == K_CURSOR_HIDE) { if (down) app_pointer_system(k == K_CURSOR_SHOW); return; } /* a notice from the TV, not a key */
   if (k == K_INFO) { if (down && !repeat) { int on = strcmp(store_get("nerdStats", "false"), "true") != 0; store_set("nerdStats", on ? "true" : "false"); toast(on ? T("Stats for nerds on") : T("Stats for nerds off"), 1500, NULL); fprintf(stderr, "[app] Info: stats for nerds %s\n", on ? "on" : "off"); } return; } /* (the remote's Info key, wherever you are) */
