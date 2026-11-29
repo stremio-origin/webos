@@ -376,8 +376,10 @@ static void stop_session(void) {
 void video_unload(void) { resume.on = 0; resume.pause = 0; S.diedBehind = 0; timed.on = 0; url[0] = 0; stop_session(); }
 /* an HLS playlist's address: .m3u8 / .m3u at the end of its path, or .m3u8 anywhere in it (as the player tells HLS);
    our own converted streams (127.0.0.1 /h/) stay as they are */
+static int ownHlsType; /* (video_own_hls_type) our converted playlist named HLS too: the pipelines of LG's 2025+ sets, left to guess, never completed its load */
+void video_own_hls_type(int on) { ownHlsType = on; }
 static int hls_address(const char *u) {
-  if (!strncmp(u, "http://127.0.0.1:", 17) && strstr(u, "/h/")) return 0;
+  if (!strncmp(u, "http://127.0.0.1:", 17) && strstr(u, "/h/")) return ownHlsType && strstr(u, ".m3u8") != NULL;
   const char *q = strpbrk(u, "?#"); size_t n = q ? (size_t)(q - u) : strlen(u);
   return (n > 5 && !strncasecmp(u + n - 5, ".m3u8", 5)) || (n > 4 && !strncasecmp(u + n - 4, ".m3u", 4)) || strstr(u, ".m3u8") != NULL;
 }

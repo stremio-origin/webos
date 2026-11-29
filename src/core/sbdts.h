@@ -10,6 +10,8 @@
 #define SBD_NOINDEX 1
 #define SBD_DV81 2       /* a Dolby Vision profile 7 picture goes out as profile 8.1: its enhancement layer dropped, each RPU rewritten */
 #define SBD_COPYAUDIO 4  /* the chosen audio track goes out as it is (not decoded) */
+#define SBD_EAC3 8       /* the decoded sound encoded as E-AC3 (Dolby Digital Plus) instead of AC3 (a library without it: AC3) */
+#define SBD_NODV 16      /* a Dolby Vision profile 7 or 8 picture goes out as its HDR10 (or HLG) base alone: RPU and enhancement layer dropped (profile 5: refused, it has no such base) */
 typedef struct SbdSrc SbdSrc;
 typedef int (*sbd_read)(void *ud, long long pos, unsigned char *buf, int len);   /* bytes read, 0 at the end, < 0 failed */
 typedef int (*sbd_write)(void *ud, const unsigned char *p, int n);                /* n, or < 0 to stop the run */
