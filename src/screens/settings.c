@@ -75,11 +75,12 @@ static const Opt OUTL[] = { { "#000000", "Black" }, { "#ffffff", "White" } };
 static const Opt SPOILO[] = { { "off", "Off" }, { "blur", "Blur pictures" }, { "hide", "Blur pictures and text" } };
 static const Opt BGS[] = { { "0", "None" }, { "1", "Solid" }, { ".6", "Transparent" } };
 static const Opt ASSO[] = { { "styled", "Styled" }, { "plain", "Plain" } };
-static const Opt SS_OPTS[] = { { "0", "Off" }, { "1", "1 min" }, { "2", "2 min" }, { "5", "5 min" }, { "10", "10 min" } };
+static const Opt SS_OPTS[] = { { "0", "Off" }, { "1", "1 min" }, { "2", "2 min" }, { "5", "5 min" }, { "10", "10 min" }, { "15", "15 min" }, { "30", "30 min" }, { "60", "60 min" } };
+static const Opt SSMODE[] = { { "ambient", "Titles" }, { "dim", "Dim" } }; /* the screensaver: the titles of the moment, or the screen only darkened */
 static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" }, { "adaptive", "From the artwork" }, { "purple", "Purple" }, { "violet", "Violet" }, { "fuchsia", "Fuchsia" }, { "pink", "Pink" }, { "rose", "Rose" }, { "red", "Red" }, { "orange", "Orange" }, { "amber", "Amber" }, { "gold", "Gold" }, { "lime", "Lime" }, { "green", "Green" }, { "emerald", "Emerald" }, { "teal", "Teal" }, { "cyan", "Cyan" }, { "sky", "Sky" }, { "blue", "Blue" }, { "indigo", "Indigo" }, { "graphite", "Graphite" } };
 #define NCAT 11
 #define MAXROWS 48
-static Setting playBase[14], playS[10], seekS[6], subsS[11], audS[4], lookS[6], langS[44], langOpt, keyS[4], traktS[6], addonS[40], acctS[1], supS[10];
+static Setting playBase[14], playS[10], seekS[6], subsS[11], audS[4], lookS[10], lookBase[6], langS[44], langOpt, keyS[4], traktS[6], addonS[40], acctS[1], supS[10];
 static Cat cats[NCAT]; static int ncat; /* (Keys leaves when this build carries every key) */
 
 /* the layout, in the web's pixels: the grid is centred, 1600 wide, 150 from the top */
@@ -211,7 +212,11 @@ static void play_layout(void) {
   if (prev_available()) { seekS[n++] = playBase[10]; /* pictures on the seek bar: only where this app can make them */
     if (strcmp(store_get("seekPreviews", "true"), "false")) seekS[n++] = playBase[11]; } /* (and, while they are on, waiting for them first) */
   set_count(seekS, n);
-  n = 4; lookS[n++] = playBase[3]; if (on) lookS[n++] = playBase[6]; set_count(lookS, n);
+  /* Appearance: the accent, the screensaver (after how long; then what it is, and how dark while it is Dim), the clock, spoilers, trailers */
+  n = 0; lookS[n++] = lookBase[0]; lookS[n++] = lookBase[1];
+  if (strcmp(store_get("ssDelay", "5"), "0")) { lookS[n++] = lookBase[4]; if (!strcmp(store_get("ssMode", "ambient"), "dim")) lookS[n++] = lookBase[5]; }
+  lookS[n++] = lookBase[2]; lookS[n++] = lookBase[3];
+  lookS[n++] = playBase[3]; if (on) lookS[n++] = playBase[6]; set_count(lookS, n);
   set_count(traktS, trakt_opts());
   set_count(supS, about_opts());
 }
@@ -263,10 +268,13 @@ static void build(void) {
   set_s(&audS[2], "uiSound", "Interface sounds", "A soft click as you move between titles", OO, 2, "true");
   { int v = atoi(store_get("uiSoundVol", "10")); if (v > 40) store_set("uiSoundVol", "40"); else if (v % 5 || v < 5) { char b[8]; snprintf(b, sizeof b, "%d", v < 5 ? 5 : (v + 2) / 5 * 5); store_set("uiSoundVol", b); } } /* (a level from before, or a phone's: the nearest one here, 40 at most) */
   set_s(&audS[3], "uiSoundVol", "Interface sound level", "Of the TV\xe2\x80\x99s volume", UIVOL, 8, "10");
-  set_s(&lookS[0], "accent", "Accent colour", "Dynamic: the colours of the title you open", ACCENT_OPTS, 20, "logo"); /* first, right under its picture */
-  set_s(&lookS[2], "clockFormat", "Clock", "24-hour or 12-hour time, everywhere the app shows it", CLOCKO, 2, "24");
-  set_s(&lookS[3], "spoilers", "Spoilers", "", SPOILO, 3, "off"); /* the episodes not watched yet: their stills blurred, and their descriptions too if asked */
-  set_s(&lookS[1], "ssDelay", "Screensaver", "After a while without a key, the titles of the moment fill the screen", SS_OPTS, 5, "5");
+  set_s(&lookBase[0], "accent", "Accent colour", "Dynamic: the colours of the title you open", ACCENT_OPTS, 20, "logo"); /* first, right under its picture */
+  set_s(&lookBase[2], "clockFormat", "Clock", "24-hour or 12-hour time, everywhere the app shows it", CLOCKO, 2, "24");
+  set_s(&lookBase[3], "spoilers", "Spoilers", "", SPOILO, 3, "off"); /* the episodes not watched yet: their stills blurred, and their descriptions too if asked */
+  set_s(&lookBase[1], "ssDelay", "Screensaver", "After how long without a key it comes on. Off: never", SS_OPTS, 8, "5");
+  set_s(&lookBase[4], "ssMode", "Screensaver type", "Titles: the titles of the moment fill the screen. Dim: the screen only darkens, the picture stays", SSMODE, 2, "ambient"); lookBase[4].sub = 1;
+  { static Opt DL[21]; static char dv[21][4], dl[21][8]; for (int i = 0; i <= 20; i++) { snprintf(dv[i], 4, "%d", i * 5); snprintf(dl[i], 8, "%d%%", i * 5); DL[i].v = dv[i]; DL[i].lb = dl[i]; }
+    set_s(&lookBase[5], "ssDim", "Dim level", "How dark the screen goes: 0% leaves it as it is, 100% turns it black", DL, 21, "70"); lookBase[5].sub = 1; }
   /* language names are shown in their own language, never translated */
   set_s(&langOpt, "uiLang", "Language", "The app restarts in the new language", NULL, 0, "auto");
   { Setting *s = &langOpt; int n = 0; s->dyn[n].v = "auto"; s->dyn[n].lb = "Auto"; n++; s->dyn[n].v = "en"; s->dyn[n].lb = "English"; n++;
@@ -342,14 +350,14 @@ int settings_apply_pref(const char *k, const char *v) {
   store_set(k, v); S.dirty = 1;
   if (!strcmp(k, "bingeWatch")) store_set("enableNextVideo", v);
   if (!strcmp(k, "p2pTcpOnly")) p2p_connections_changed();
-  if (!strcmp(k, "bgTrailer") || !strcmp(k, "seekPreviews")) play_layout();
+  if (!strcmp(k, "bgTrailer") || !strcmp(k, "seekPreviews") || !strcmp(k, "ssMode") || !strcmp(k, "ssDelay")) play_layout();
   if (!strcmp(k, "accent")) accent_apply();
   return 1;
 }
 static void ab_tick(void) {
   { static int prevRow; if (!prevRow && prev_available()) { prevRow = 1; play_layout(); S.dirty = 1; } } /* (its library was looked at in the background: the row comes in once that is known) */
   { const char *m = store_get("accent", "logo"), *d = !strcmp(m, "logo") ? "Dynamic: the colours of the logo of the title you open" : !strcmp(m, "adaptive") ? "Dynamic: the colours of the poster of the title you open" : "One colour everywhere in the app"; /* the accent row says what its choice does */
-    if (strcmp(lookS[0].ds, d)) { snprintf(lookS[0].ds, sizeof lookS[0].ds, "%s", d); S.dirty = 1; } }
+    if (strcmp(lookS[0].ds, d)) { snprintf(lookS[0].ds, sizeof lookS[0].ds, "%s", d); snprintf(lookBase[0].ds, sizeof lookBase[0].ds, "%s", d); S.dirty = 1; } }
   best_tick();
   /* (the row's words are made here, translated, with the kept speed in them) */
   char d[192]; if (best_speed_busy()) snprintf(d, sizeof d, "%s", T("Testing your speed. Stay here a few seconds"));
@@ -366,6 +374,7 @@ static void set_val(Setting *o, const char *v, int dir) {
   if (!strcmp(o->k, "defaultAudioTrack")) store_set("enableDefaultAudioTrack", strcmp(v, "orig") ? "true" : "false"); /* (a language: picked by itself; Original: the film's own. Kept for the phone's remote and older builds) */
   if (!strcmp(o->k, "bgTrailer") || !strcmp(o->k, "seekPreviews")) play_layout(); /* its volume row comes and goes with it, right under it */
   if (!strcmp(o->k, "traktRows") || !strcmp(o->k, "traktMarks") || !strcmp(o->k, "traktCw")) board_invalidate(); /* Trakt's rows come and go on Home */
+  if (!strcmp(o->k, "ssMode") || !strcmp(o->k, "ssDelay")) play_layout(); /* the screensaver's type and dim level rows come and go with it */
   if (!strncmp(o->k, "adOn_", 5)) { board_invalidate(); cats[5].n = addon_opts(); return; } /* an addon on/off here: rows, metadata and streams follow */
   if (!strcmp(o->k, "bingeWatch")) store_set("enableNextVideo", v);
   if (!strcmp(o->k, "p2pTcpOnly")) p2p_connections_changed();
