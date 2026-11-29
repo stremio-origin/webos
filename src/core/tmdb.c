@@ -145,7 +145,9 @@ static cJSON *fetch(const Job *j, int *err, int *none) {
   cJSON *d = tmdb_get(p, j->key, &st);
   if (!d || !js_num(d, "id", 0)) { cJSON_Delete(d); *err = E_NET; return NULL; }
   const char *name = "", *ov = ""; const cJSON *t;
-  cJSON_ArrayForEach(t, js_arr(js_obj(d, "translations"), "translations")) { const cJSON *td = js_obj(t, "data"); if (!td || strcmp(js_str(t, "iso_639_1", ""), il) || (*rg && strcmp(js_str(t, "iso_3166_1", ""), rg))) continue;
+  /* the region's own words first (es-ES: Spain's), then any of the language's when the region has none */
+  for (int pass = 0; pass < (*rg ? 2 : 1) && (!*name || !*ov); pass++)
+  cJSON_ArrayForEach(t, js_arr(js_obj(d, "translations"), "translations")) { const cJSON *td = js_obj(t, "data"); if (!td || strcmp(js_str(t, "iso_639_1", ""), il) || (pass == 0 && *rg && strcmp(js_str(t, "iso_3166_1", ""), rg))) continue;
     if (!*name) { name = js_str(td, "title", ""); if (!*name) name = js_str(td, "name", ""); }
     if (!*ov) ov = js_str(td, "overview", ""); }
   cJSON *v = cJSON_CreateObject(), *gs = cJSON_CreateArray();
@@ -248,7 +250,7 @@ static void drain(void) {
   if (!inited) tmdb_init(); /* on first use: nothing to start at launch */
   unsigned f = app_frame(); if (f == lastFrame) return; lastFrame = f;
   pthread_mutex_lock(&mu); int kg = phoneKeyGen != seenKeyGen; if (kg) { seenKeyGen = phoneKeyGen; snprintf(key, sizeof key, "%s", phoneKey); } pthread_mutex_unlock(&mu);
-  if (kg || resetReq || strcmp(tabLang, i18n_lang())) { resetReq = 0; snprintf(tabLang, sizeof tabLang, "%s", i18n_lang()); reset(); }
+  if (kg || resetReq || strcmp(tabLang, i18n_meta_lang())) { resetReq = 0; snprintf(tabLang, sizeof tabLang, "%s", i18n_meta_lang()); reset(); }
   if (nent > MAX_ENT) evict();
   if (!haveDone) return;
   pthread_mutex_lock(&mu); Job *list = done; done = NULL; haveDone = 0; pthread_mutex_unlock(&mu);
@@ -257,7 +259,7 @@ static void drain(void) {
 static void enqueue(const char *type, const char *id, int light, int first) {
   Job *j = calloc(1, sizeof *j);
   snprintf(j->type, sizeof j->type, "%s", !strcmp(type, "series") ? "series" : "movie"); snprintf(j->id, sizeof j->id, "%s", id);
-  snprintf(j->lang, sizeof j->lang, "%s", i18n_lang()); snprintf(j->key, sizeof j->key, "%s", key); j->light = light; j->gen = gen;
+  snprintf(j->lang, sizeof j->lang, "%s", i18n_meta_lang()); snprintf(j->key, sizeof j->key, "%s", key); j->light = light; j->gen = gen;
   pthread_mutex_lock(&mu);
   if (!workersOn) { workersOn = 1; for (int i = 0; i < WORKERS; i++) { pthread_t t; if (!pthread_create(&t, NULL, worker, NULL)) pthread_detach(t); } }
   if (first) { j->next = qHead; qHead = j; if (!qTail) qTail = j; }
@@ -280,7 +282,7 @@ void tmdb_init(void) {
   if (!key_ok(builtin)) builtin[0] = 0;
   char *t = read_file(keyPath, NULL); if (t) { strip_ws(t, key, sizeof key); free(t); }
   if (!key[0]) snprintf(key, sizeof key, "%s", builtin); /* a user's own key first, else the app's */
-  snprintf(tabLang, sizeof tabLang, "%s", i18n_lang());
+  snprintf(tabLang, sizeof tabLang, "%s", i18n_meta_lang());
   httpd_set_key_handler(key_from_phone);
 }
 int tmdb_has_key(void) { drain(); return key[0] != 0; }
@@ -325,7 +327,7 @@ int tmdb_episode(const TmdbLoc *L, int season, int episode, const char **name, c
 static void set_str(cJSON *o, const char *k, const char *v) { cJSON *x = cJSON_GetObjectItemCaseSensitive(o, k); if (cJSON_IsString(x)) cJSON_SetValuestring(x, v); else { cJSON_DeleteItemFromObjectCaseSensitive(o, k); cJSON_AddStringToObject(o, k, v); } }
 void tmdb_apply_meta(cJSON *m, const TmdbLoc *L) {
   if (!m || !L) return;
-  const char *ul = i18n_lang(); if (!strcmp(js_str(m, "_loc", ""), ul)) return;
+  const char *ul = i18n_meta_lang(); if (!strcmp(js_str(m, "_loc", ""), ul)) return;
   if (!L->light) set_str(m, "_loc", ul); /* a row's lookup (no episodes): the page's still applies later */
   if (*L->name && strcmp(L->name, js_str(m, "name", ""))) set_str(m, "locName", L->name);
   if (*L->overview) set_str(m, "description", L->overview);
