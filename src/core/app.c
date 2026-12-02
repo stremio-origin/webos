@@ -333,8 +333,10 @@ static void toast_draw(void) {
   if (na < 1) gfx_opacity_pop();
   gfx_opacity_pop();
 }
-static double exitAt = -10;
-void exit_ask(void) { if (NOW - exitAt < 2.5) { app_quit(); return; } exitAt = NOW; toast(T("Press again to exit"), 2500, "\001back"); }
+/* leaving asks with a card (screens/exitcard.c), never on a second Back by itself: a quick run of Back presses
+   closed the app by mistake */
+#include "screens/exitcard.h"
+void exit_ask(void) { exitcard_show(); }
 
 /* ---- the clock ---- */
 static char clockTxt[16], clockOld[16]; static Timer1 clockAnim; static double clockAt, clockFlashAt = -10; static int clockQuick;
