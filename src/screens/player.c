@@ -426,7 +426,7 @@ static void ep_back_check(void) {
   P.epState = 1; cJSON *l = lib_get(P.id); int n = l ? lib_unwatch_after(l, P.videos, P.vid) : 0;
   fprintf(stderr, "[lib] watching again from this episode: it is the series' place now, %d later episode(s) unwatched\n", n);
 }
-static int no_lib(void) { return !strcmp(P.id, "link") || !strcmp(P.id, "cast"); } /* a link played from Search, a phone's file without a title: nothing of it in the library or Continue Watching */
+static int no_lib(void) { return !strcmp(P.id, "link") || !strcmp(P.id, "cast") || !strncmp(P.id, "dlna:", 5); } /* (dlna: a file from a home media server, screens/dlnabrowse.c) */ /* a link played from Search, a phone's file without a title: nothing of it in the library or Continue Watching */
 /* #102: a remembered link can come to play something else: a debrid link opened from another address (the line's IP
    changed overnight) answers with a notice clip of a minute or two instead of the film. Resumed at the kept place,
    past its end, it ended at once, and the episode was marked watched (here and on Trakt) and its place lost. A file
@@ -2132,7 +2132,7 @@ static void on_meta(cJSON *m, void *ud) {
   if (P.meta && P.videos) return; /* nothing missing (and the open tray points into this copy) */
   if (P.meta) cJSON_Delete(P.meta); P.meta = cJSON_Duplicate(m, 1); fill_from_meta(); if (P.started) build_btns();
 }
-static void ask_meta(void) { metaTok++; if (!metaTok) metaTok++; sb_meta(P.type, P.id, on_meta, (void *)(uintptr_t)metaTok); }
+static void ask_meta(void) { if (!strncmp(P.id, "dlna:", 5)) return; /* (a file from the home network: no addon knows it) */ metaTok++; if (!metaTok) metaTok++; sb_meta(P.type, P.id, on_meta, (void *)(uintptr_t)metaTok); }
 static void on_size(int st, const unsigned char *body, size_t len, void *ud) {
   (void)len; if (!P.open || (unsigned)(uintptr_t)ud != P.sizeTok) return; P.sizeAns = 1; P.httpSt = st; if (st >= 400) fprintf(stderr, "[player] the stream's server answers %d\n", st); if (st <= 0) return; double b = atof((const char *)body); if (b <= 0) return; P.size = b;
   char n[16]; if (b >= 1e9) { snprintf(n, sizeof n, "%.*f", b >= 1e10 ? 0 : 1, b / 1e9); snprintf(P.sizeTxt, sizeof P.sizeTxt, "%s", T1("{n} GB", "n", n)); } else { snprintf(n, sizeof n, "%d", (int)(b / 1e6 + 0.5)); snprintf(P.sizeTxt, sizeof P.sizeTxt, "%s", T1("{n} MB", "n", n)); }
@@ -2761,7 +2761,7 @@ void player_tick(float dt) {
   if (P.resolving) { const char *st = p2p_status(); if (strcmp(st, status)) set_status(st); return; } /* the art: nothing for a few seconds, then why it is slow ("Finding peers…", "Getting the file list…") */
   VidState vs = video_state();
   /* Trakt: what plays, every frame (it decides when to tell; trailers and live broadcasts never) */
-  if (!P.isTrailer && !live_bcast() && !wrong_file()) { int ep = episodic(); ScrobbleItem si = { P.type, P.id, P.name, P.year, ep ? P.season : -1, ep ? P.episode : -1 };
+  if (!P.isTrailer && !live_bcast() && strncmp(P.id, "dlna:", 5) && !wrong_file()) { int ep = episodic(); ScrobbleItem si = { P.type, P.id, P.name, P.year, ep ? P.season : -1, ep ? P.episode : -1 };
     scrobble_player(&si, vs == VID_PLAYING && video_live() ? 1 : paused() ? 2 : 0, video_time(), dur()); }
   if (P.started && mkv && !P.isTrailer && !P.isP2p && !sp_active()) { static double spAt; if (now_() - spAt > 0.1) { spAt = now_(); double t0 = video_time(), b0 = video_buffered_end(); char sk[300]; snprintf(sk, sizeof sk, "%s|%s|%.0f|%.0f", P.id, P.vid, P.size, dur()); sp_player_tick(prev_src_pick(), sk, 0, live_bcast() || !strcmp(P.type, "tv") || !strcmp(P.type, "channel"), t0, dur(), b0 > t0 ? b0 - t0 : -1, (vs == VID_BUFFERING || vs == VID_LOADING) && !P.pw.on, paused() || P.pw.on); } } /* (seek previews not started yet: asked ten times a second, so they start the moment the index is in) */
   { static double last = -9; static int was; double d = dur(); double f = P.seekT >= 0 ? P.seekT : P.hvOn && d > 0 ? P.hvP * d : -1; int on = f >= 0; /* the remote's scrub, or the pointer over the bar: its pictures first (told as it moves) */

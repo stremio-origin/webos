@@ -1,0 +1,20 @@
+{
+  "Home network": "Red local",
+  "Films, music and pictures from DLNA servers on your network": "Películas, música y fotos de servidores DLNA de tu red",
+  "Browse DLNA servers": "Explorar servidores DLNA",
+  "Serviio, Plex, Jellyfin, minidlna… on your network": "Serviio, Plex, Jellyfin, minidlna… en tu red",
+  "Looking for servers on your network…": "Buscando servidores en tu red…",
+  "DLNA servers on your network": "Servidores DLNA de tu red",
+  "No servers found yet": "Aún no se ha encontrado ningún servidor",
+  "Search again": "Buscar de nuevo",
+  "Add a server by IP": "Añadir un servidor por IP",
+  "Server IP address (e.g. 192.168.1.20)": "Dirección IP del servidor (p. ej. 192.168.1.20)",
+  "Loading…": "Cargando…",
+  "The server did not answer. Back to try again": "El servidor no respondió. Pulsa Atrás para volver a intentarlo",
+  "This folder is empty": "Esta carpeta está vacía",
+  "Open / Play / View": "Abrir / Reproducir / Ver",
+  "This file can’t be played": "Este archivo no se puede reproducir",
+  "Loading the picture…": "Cargando la foto…",
+  "This picture can’t be shown": "No se puede mostrar esta foto",
+  "Previous / next": "Anterior / siguiente"
+}
