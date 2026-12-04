@@ -1,0 +1,13 @@
+{
+ "Watched history on MDBList": "Riwayat tontonan di MDBList",
+ "What you watch and mark here goes to MDBList. OK to change the key": "Yang Anda tonton dan tandai di sini dikirim ke MDBList. OK untuk mengganti kunci",
+ "OK to add an MDBList API key from your phone": "OK untuk menambahkan kunci API MDBList dari ponsel",
+ "Remove the MDBList key": "Hapus kunci MDBList",
+ "Nothing more goes to MDBList": "Tidak ada lagi yang dikirim ke MDBList",
+ "The MDBList key is gone": "Kunci MDBList sudah dihapus",
+ "Scan with your phone and paste your MDBList API key. The page says where to get it": "Pindai dengan ponsel dan tempel kunci API MDBList Anda. Halamannya menjelaskan cara mendapatkannya",
+ "What you watch and mark now goes to MDBList too": "Yang Anda tonton dan tandai kini juga dikirim ke MDBList",
+ "This needs your MDBList API key. To get one, sign in at": "Ini memerlukan kunci API MDBList Anda. Untuk mendapatkannya, masuk di",
+ "then open Preferences › API Access and copy the key.": "lalu buka Preferences › API Access dan salin kuncinya.",
+ "MDBList didn’t accept this key.": "MDBList tidak menerima kunci ini."
+}
