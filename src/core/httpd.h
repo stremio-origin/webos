@@ -31,6 +31,8 @@ unsigned httpd_hits(void);
 void httpd_set_key_handler(int (*fn)(const char *key));
 /* the same for the Trakt page's Save (the Trakt module): 1 = Trakt accepted the client id */
 void httpd_set_trakt_handler(int (*fn)(const char *key));
+/* the proxy page's Save (core/netproxy.c): 1 = the proxy answered and it is kept */
+void httpd_set_proxy_handler(int (*fn)(const char *addr));
 /* the torrent server page's Save (core/p2p.c): 1 = an address it takes ("" clears it) */
 void httpd_set_ts_handler(int (*fn)(const char *key));
 #endif

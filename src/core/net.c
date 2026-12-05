@@ -135,9 +135,52 @@ static int dns_a(const char *host, char *ip, size_t cap, int *ttl) { /* one A qu
     o += (size_t)rl; }
   return 0;
 }
+/* a proxy of the person's own (their VPN shared on the network, say), for an addon whose address the
+   internet provider blocks (in Spain whole Cloudflare ranges are cut during football matches, Torrentio's among them:
+   its address answers with another certificate). Mode 0 off, 1 when blocked (a request that can't get through directly
+   is tried again through the proxy, and that address goes through it for three hours), 2 always. Never for the TV's own
+   network (the TV itself, a DLNA server, the phone page) */
+static pthread_mutex_t pxMu = PTHREAD_MUTEX_INITIALIZER;
+static char pxAddr[200]; static int pxMode;
+static struct { char host[256]; Uint32 until; } pxHosts[16]; static int pxAt;
+void net_proxy_set(const char *addr, int mode) { pthread_mutex_lock(&pxMu); snprintf(pxAddr, sizeof pxAddr, "%s", addr ? addr : ""); pxMode = mode; if (mode != 1) memset(pxHosts, 0, sizeof pxHosts); pthread_mutex_unlock(&pxMu); }
+static int local_host(const char *h) {
+  if (!strcasecmp(h, "localhost") || !strncmp(h, "127.", 4) || !strncmp(h, "10.", 3) || !strncmp(h, "169.254.", 8) || !strncmp(h, "192.168.", 8) || h[0] == '[') return 1;
+  if (!strncmp(h, "172.", 4)) { int b = atoi(h + 4); if (b >= 16 && b <= 31) return 1; }
+  size_t n = strlen(h); return n > 6 && !strcasecmp(h + n - 6, ".local"); }
+/* 1 when this request goes through the proxy (its address in out) */
+static int px_pick(const char *url, char *out, size_t cap) {
+  char host[256]; int port; if (!url_host(url, host, sizeof host, &port) || local_host(host)) return 0;
+  Uint32 now = SDL_GetTicks(); int use = 0;
+  pthread_mutex_lock(&pxMu);
+  if (pxAddr[0] && pxMode == 2) use = 1;
+  else if (pxAddr[0] && pxMode == 1) for (int i = 0; i < 16; i++) if (pxHosts[i].until > now && !strcasecmp(pxHosts[i].host, host)) use = 1;
+  if (use) snprintf(out, cap, "%s", pxAddr);
+  pthread_mutex_unlock(&pxMu); return use; }
+static void px_apply(CURL *c, const char *url) { char p[200]; f_easy_setopt(c, CURLOPT_PROXY, px_pick(url, p, sizeof p) ? p : ""); } /* ("": never the environment's) */
+/* a request that failed as a blocked address fails (a stranger's certificate, a connection cut or never made): with the
+   proxy on "when blocked", its address goes through the proxy from now on (3 h); 1 and the proxy's address to try again */
+static int px_blocked(CURLcode rc, size_t got, const char *url, char *out, size_t cap) {
+  if (!(rc == CURLE_PEER_FAILED_VERIFICATION || rc == CURLE_SSL_CONNECT_ERROR || rc == CURLE_COULDNT_CONNECT || rc == CURLE_GOT_NOTHING || rc == CURLE_RECV_ERROR || (rc == CURLE_OPERATION_TIMEDOUT && !got))) return 0;
+  char host[256]; int port; if (!url_host(url, host, sizeof host, &port) || local_host(host)) return 0;
+  int ok = 0; pthread_mutex_lock(&pxMu);
+  if (pxAddr[0] && pxMode == 1) { ok = 1; snprintf(out, cap, "%s", pxAddr); int i = pxAt; pxAt = (pxAt + 1) % 16; snprintf(pxHosts[i].host, sizeof pxHosts[i].host, "%s", host); pxHosts[i].until = SDL_GetTicks() + 3 * 3600 * 1000; /* (a match and its margin) */ }
+  pthread_mutex_unlock(&pxMu); return ok; }
+static size_t px_sink(char *p, size_t s, size_t n, void *ud) { (void)p; (void)ud; return s * n; }
+/* the proxy tried before it is kept (the phone page's Save, on the server's thread): a known address through it, 1 = it answered */
+int net_proxy_check(const char *addr) {
+  if (!addr || !*addr) return 0; CURL *c = f_easy_init(); if (!c) return 0;
+  f_easy_setopt(c, CURLOPT_URL, "https://v3-cinemeta.strem.io/manifest.json"); f_easy_setopt(c, CURLOPT_PROXY, addr);
+  f_easy_setopt(c, CURLOPT_WRITEFUNCTION, px_sink); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+  f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 8000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, 15000L);
+  if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
+  CURLcode rc = f_easy_perform(c); long code = 0; f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code); f_easy_cleanup(c);
+  fprintf(stderr, "[net] the proxy %s (%d, %ld)\n", rc == CURLE_OK && code == 200 ? "answered" : "didn't answer", (int)rc, code);
+  return rc == CURLE_OK && code == 200; }
 static pthread_mutex_t tsMu = PTHREAD_MUTEX_INITIALIZER;
 static struct { char host[256], ip[16]; Uint32 until; int ok; } tsCache[8]; static int tsAt;
 static struct curl_slist *ts_pin(CURL *c, const char *url) { /* (the list is freed by the caller after the request) */
+  px_apply(c, url); /* (every request passes here) */
   char host[256], ip[16] = ""; int port, ttl = 60; if (!url_host(url, host, sizeof host, &port) || !ts_name(host)) return NULL;
   Uint32 now = SDL_GetTicks(); int ok = -1;
   pthread_mutex_lock(&tsMu); for (int i = 0; i < 8; i++) if (tsCache[i].until > now && !strcasecmp(tsCache[i].host, host)) { ok = tsCache[i].ok; snprintf(ip, sizeof ip, "%s", tsCache[i].ip); } pthread_mutex_unlock(&tsMu);
@@ -193,6 +236,8 @@ static void perform(Req *r) {
   if (r->method) f_easy_setopt(c, CURLOPT_CUSTOMREQUEST, r->method);
   if (hs) f_easy_setopt(c, CURLOPT_HTTPHEADER, hs);
   CURLcode rc = f_easy_perform(c);
+  { char pa[200], pp[200]; if (rc != CURLE_OK && !r->cancelled && !px_pick(r->url, pp, sizeof pp) && px_blocked(rc, r->len, r->url, pa, sizeof pa)) { /* (blocked here, so through the proxy) */
+      fprintf(stderr, "[net] an address that didn't get through directly (%d): again through the proxy\n", (int)rc); r->len = 0; if (r->body) r->body[0] = 0; f_easy_setopt(c, CURLOPT_PROXY, pa); rc = f_easy_perform(c); } }
   long code = 0; f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
   r->status = rc == CURLE_OK ? (int)code : 0; log_fail(rc, r->url);
   if (r->size) { char t[32]; int k = snprintf(t, sizeof t, "%.0f", r->total > 0 ? r->total : 0); free(r->body); r->body = (unsigned char *)strdup(t); r->len = (size_t)k; r->status = (int)code; } /* the server's answer even without a size (a 404 says why a film will not play); 0 = no answer */

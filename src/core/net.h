@@ -10,6 +10,9 @@
 typedef void (*NetCb)(int status, const unsigned char *body, size_t len, void *ud);
 
 int      net_init(const char *caBundlePath);  /* caBundlePath may be NULL */
+/* the person's own proxy: mode 0 off, 1 only for an address that is blocked here, 2 always (core/netproxy.c) */
+void     net_proxy_set(const char *addr, int mode);
+int      net_proxy_check(const char *addr);   /* blocking: 1 when a request through it is answered */
 unsigned net_get(const char *url, NetCb cb, void *ud);
 unsigned net_get_first(const char *url, NetCb cb, void *ud); /* ahead of the queue (what the user waits on as they type) */
 /* a file's size from one 1-byte range request (body = the byte count as text, status 0 when unknown); the body is never read */

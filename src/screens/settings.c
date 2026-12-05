@@ -15,6 +15,7 @@
 #include "core/scrobble.h"
 #include "core/traktrows.h"
 #include "core/traktwatch.h"
+#include "core/netproxy.h"
 #include "ui/subfonts.h"
 #include "core/trakt.h"
 #include "core/keys.h"
@@ -100,10 +101,10 @@ int settings_player_choices(const char *k, const char **v, const char **lb, int 
   for (size_t i = 0; i < sizeof PL / sizeof PL[0]; i++) if (!strcmp(PL[i].k, k)) { int n = PL[i].n < max ? PL[i].n : max; for (int j = 0; j < n; j++) { if (v) v[j] = PL[i].o[j].v; if (lb) lb[j] = PL[i].o[j].lb; } if (def) *def = PL[i].d; return n; }
   if (def) *def = ""; return 0; }
 static int lookList, openLookList; /* Appearance as the plain list (else two rows: Home Studio, All options as a list) */
-#define NCAT 12
+#define NCAT 13
 #define MAXROWS 48
 static Setting profS[PROF_MAX + 2]; /* Profiles: each one (its editor), Add, Ask at start (screens/whos.c) */
-static Setting lookAcc, lookB[4], playBase[17], playS[13], audS[6], lookS[10], langS[44], langOpt, keyS[4], traktS[6], addonS[40], acctS[1], supS[10];
+static Setting lookAcc, lookB[4], playBase[17], playS[13], audS[6], lookS[10], langS[44], langOpt, keyS[4], traktS[6], addonS[40], acctS[1], supS[10], pxS[4];
 static Cat cats[NCAT]; static int ncat;
 static int cat_of(const Setting *opts) { for (int i = 0; i < ncat; i++) if (cats[i].opts == opts) return i; return -1; } /* a page by its rows (its place moves as pages come and go) */ /* (Keys leaves when this build carries every key) */
 
@@ -176,6 +177,21 @@ static int keys_opts(void) {
   if (traktOn && !trakt_builtin()) set_act(&keyS[n++], "__traktOff", "Remove the Trakt id", "Ratings and comments from the other sources alone");
   return n;
 }
+/* Proxy: its address from the phone, when to use it, and a way to remove it */
+static const Opt PXM[] = { { "auto", "When an addon is blocked" }, { "always", "Always" }, { "off", "Off" } };
+static int proxy_opts(void) {
+  int n = 0; const char *a = netproxy_addr(); int w = netproxy_warp(), ws = netproxy_warp_state();
+  set_s(&pxS[n++], "__warp", "Cloudflare WARP, built in", ws == 3 && w ? "" : ws == 1 && w ? "Connecting\xe2\x80\xa6" : "Free, from Cloudflare: addons your internet provider blocks go through it, nothing to install", OO, 2, "true");
+  if (ws == 3 && w) snprintf(pxS[n - 1].ds, sizeof pxS[n - 1].ds, "%s: %s", T("Not working"), netproxy_warp_error());
+  if (w) { set_s(&pxS[n++], "__pxMode", "Use it", "When an addon is blocked: only addresses that don't get through directly go through it, for three hours", PXM, 3, "auto"); return n; }
+  set_act(&pxS[n++], "__proxy", a[0] ? "Proxy address" : "Add a proxy", a[0] ? "OK to change it from your phone" : "For addons your internet provider blocks (Torrentio during football, say). OK to add one from your phone");
+  if (a[0]) { snprintf(pxS[0].ds, sizeof pxS[0].ds, "%s", a); /* (the address itself: OK changes it) */
+    set_s(&pxS[n++], "__pxMode", "Use the proxy", "When an addon is blocked: only addresses that don't get through directly go through it, for three hours", PXM, 3, "auto");
+    set_act(&pxS[n++], "__proxyOff", "Remove the proxy", "Everything goes straight to the internet again"); pxS[n - 1].danger = 1; }
+  return n;
+}
+static void on_proxy_card(int on, void *ud) { (void)ud; (void)on; for (int i = 0; i < ncat; i++) if (cats[i].opts == pxS) { cats[i].n = proxy_opts(); if (S.cat == i && S.idx >= cats[i].n) S.idx = cats[i].n - 1; } S.dirty = 1; if (on && netproxy_addr()[0]) toast(T("Addons blocked here now go through your proxy"), 2000, NULL); }
+static int pxSeen = -1; static void proxy_tick(void) { int s = netproxy_warp_state(); if (s != pxSeen) { pxSeen = s; on_proxy_card(0, NULL); } } /* (WARP's row: Connecting, then on or why not) */
 /* Trakt: connect this TV with a code, then a switch for what you watch and a way out */
 /* Trakt, at the end of Playback: one row to connect (OK: its code on a card); connected, a switch and Disconnect under it */
 static int trakt_st(void) { return getenv("SB_TRAKT_DEMO") ? TRAKT_LINKED : scrobble_state(); } /* (SB_TRAKT_DEMO, development: the page as connected, with sample figures, for a picture of it) */
@@ -331,6 +347,7 @@ static void build(void) {
     { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },
     { "Account and system", "Trakt", "set_trakt", "Track what you watch", "trakt", traktS, 1, 0 },
     { "Account and system", "Keys", "set_keys", "Titles in your language, ratings and reviews", "keys", keyS, nk, 0 },
+    { "Account and system", "Proxy", "set_net", "When your internet provider blocks an addon", NULL, pxS, proxy_opts(), 0 },
     { "Account and system", "About", "info", "Version, updates, logs and support", "about", supS, nab, 0 },
     { "", "Log out", "set_out", "", "acct", acctS, 0, 1 } }; /* (no row of its own: the category itself is the button, the page shows who is signed in) */
   int fullHome = home_edit_available() && !home_rows_only(); /* (Home Studio holds every Appearance setting: no Appearance page) */
@@ -338,7 +355,7 @@ static void build(void) {
   play_layout(); S.dirty = 1;
   best_caps_probe(caps_known, NULL); /* (the Dolby Vision row, once the TV has said) */
 }
-static const char *cur_val(const Setting *o) { if (!strcmp(o->k, "__profAsk")) return profiles_ask_at_start() ? "true" : "false"; return store_get(o->k, o->d); }
+static const char *cur_val(const Setting *o) { if (!strcmp(o->k, "__profAsk")) return profiles_ask_at_start() ? "true" : "false"; if (!strcmp(o->k, "__warp")) return netproxy_warp() ? "true" : "false"; if (!strcmp(o->k, "__pxMode")) return netproxy_mode(); return store_get(o->k, o->d); }
 static int is_switch(const Setting *o) { return !o->action && !o->info && o->nopts == 2 && !strcmp(o->opts[0].v, "true") && !strcmp(o->opts[1].v, "false"); }
 static int font_wt(const Setting *o, const char *v, int w) { if (!strcmp(o->k, "subsFont")) return text_sub_weight(w, atoi(v), 0); if (!strcmp(o->k, "subsFontAr")) return text_sub_weight(w, 0, atoi(v)); return w; } /* a font's own name drawn in it */
 static const char *val_text(const Setting *o, char *buf, size_t cap) {
@@ -408,6 +425,8 @@ static void ab_tick(void) {
   if (strcmp(playBase[4].ds, d)) { snprintf(playBase[4].ds, sizeof playBase[4].ds, "%s", d); playBase[4].raw = 0; play_layout(); S.dirty = 1; }
 }
 static void set_val(Setting *o, const char *v, int dir) {
+  if (!strcmp(o->k, "__warp")) { int on = !strcmp(v, "true"); if (on != netproxy_warp()) { netproxy_set_warp(on); sound_play(SND_TOGGLE); orbs_pulse(ORB_DONE, 0.45f); on_proxy_card(0, NULL); } return; } /* (the TV's, not a profile's) */
+  if (!strcmp(o->k, "__pxMode")) { if (strcmp(v, netproxy_mode())) { netproxy_set_mode(v); sound_play(SND_TOGGLE); orbs_pulse(ORB_DONE, 0.3f); S.dirty = 1; } return; } /* (the TV's, not a profile's) */
   if (!strcmp(o->k, "__profAsk")) { int on = !strcmp(v, "true"); if (on != profiles_ask_at_start()) { profiles_set_ask_at_start(on); sound_play(SND_TOGGLE); orbs_pulse(ORB_DONE, 0.45f); } return; } /* (kept in the account's list of profiles, not a setting) */
   if (strcmp(store_get(o->k, o->d ? o->d : ""), v)) { sound_play(SND_TOGGLE); orbs_pulse(ORB_DONE, is_switch(o) ? 0.45f : 0.3f); } /* a switch or a choice: its own tone, and the glows feel it */
   if (!strcmp(o->k, "autoBest") && !strcmp(v, "true") && !best_on()) { if (!best_speed_busy()) { best_caps_probe(NULL, NULL); best_speed_run(on_speed, NULL); } return; }
@@ -596,6 +615,8 @@ static int key(int k) {
     if (op->action) { if (!strcmp(op->k, "__tmdb")) { qrcard_show_tmdb(on_tmdb_card, NULL); return 1; }
       if (!strcmp(op->k, "__tmdbOff")) { tmdb_key_clear(); relang(); toast(T("Titles and descriptions in English"), 2000, NULL); return 1; }
       if (!strcmp(op->k, "__trakt")) { qrcard_show_trakt(on_trakt_card, NULL); return 1; }
+      if (!strcmp(op->k, "__proxy")) { qrcard_show_proxy(on_proxy_card, NULL); return 1; }
+      if (!strcmp(op->k, "__proxyOff")) { netproxy_clear(); on_proxy_card(0, NULL); toast(T("The proxy is gone"), 2000, NULL); return 1; }
       if (!strcmp(op->k, "__traktOff")) { trakt_key_clear(); relang(); toast(T("The Trakt id is gone"), 2000, NULL); return 1; }
       if (!strcmp(op->k, "__keys")) { settings_open_keys(); return 1; }
       if (!strcmp(op->k, "__tserver")) { qrcard_show_tserver(ts_closed, NULL); return 1; }
@@ -615,6 +636,7 @@ static Tween catFk[32], catCk[32]; /* a category: focused / the one shown while 
 static Tween pnH; /* the panel's height */
 #define GO_PNH ((CLY - WY) + HEADH + 18 + CLW * 9 / 16 + 30) /* (the picture, and as much under it as beside it) */
 static void tick(float dt) {
+  proxy_tick();
   { float want = ncat && cats[S.shown].go ? GO_PNH : fminf(COLH, (CLY - WY) + S.optTot); if (want < 200) want = 200;
     if (S.zone == 2 && S.cat < ncat && S.idx < cats[S.cat].n && cats[S.cat].opts) want = fminf(COLH, (PKY - WY) + cats[S.cat].opts[S.idx].nopts * 72.0f - 4 + 30); /* (choices open over it: the panel as tall as they are) */ /* (every page: the panel as tall as what it holds, the column's height at most: a longer page scrolls in it) */ tween_set(&pnH, want); (void)dt; } /* (at once: the panel is the page's size the moment it shows, never growing or shrinking in view) */
   { extern int welcome_covers(void); int g = ncat ? cats[S.shown].go : 0; if (!welcome_covers()) { if (g != 1) pstudio_demo_free(); if (g != 2) homeedit_demo_free(); } } /* (a big picture only while its page shows; the guide over Settings may be drawing them) */

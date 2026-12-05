@@ -144,3 +144,16 @@ void qrcard_show_trakt(void (*onClose)(int hasKey, void *ud), void *ud) {
   o.onClose = trakt_closed;
   qrcard_show(&o); tk.cb = onClose; tk.ud = ud; tk.gen = trakt_generation();
 }
+/* Settings > Proxy: the proxy's address from the phone; onClose(has, ud) once it is closed */
+#include "core/netproxy.h"
+static struct { void (*cb)(int, void *); void *ud; unsigned gen; } pk;
+static int proxy_check(void *ud) { (void)ud; netproxy_take(); return netproxy_generation() != pk.gen; }
+static void proxy_closed(void *ud) { (void)ud; netproxy_take(); void (*cb)(int, void *) = pk.cb; pk.cb = NULL; if (cb) cb(netproxy_addr()[0] != 0, pk.ud); }
+void qrcard_show_proxy(void (*onClose)(int has, void *ud), void *ud) {
+  char url[600]; httpd_url("/proxy", url, sizeof url);
+  QrCardOpts o; memset(&o, 0, sizeof o);
+  o.title = T("Proxy"); o.sub = T("Scan with your phone and paste the address of your proxy"); o.url = url;
+  o.check = proxy_check; o.doneTitle = T("Proxy saved"); o.doneSub = T("Addons blocked here now go through it"); o.doneHold = 1.6f;
+  o.onClose = proxy_closed;
+  qrcard_show(&o); pk.cb = onClose; pk.ud = ud; pk.gen = netproxy_generation();
+}
