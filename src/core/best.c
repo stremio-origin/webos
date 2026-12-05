@@ -138,6 +138,7 @@ static int seeds_of(const char *t) {
   for (const char *p = t; *p; p++) { if (!is_dig((unsigned char)*p)) continue; const char *q = p; while (is_dig((unsigned char)*q)) q++; while (*q == ' ') q++; if (ci_eq(q, "seed")) return num_at(p); }
   return -1;
 }
+int best_stream_seeds(const Stream *s) { char t[2048]; best_stream_info(s, t, sizeof t); return s->p2p ? seeds_of(t) : -1; } /* */
 static int res_n(const char *r) { return !strcmp(r, "4K") ? 2160 : !strcmp(r, "1440p") ? 1440 : !strcmp(r, "1080p") ? 1080 : !strcmp(r, "720p") ? 720 : !strcmp(r, "SD") ? 480 : 0; }
 static double by_res(int r, double r2160, double r1440, double r1080, double r720, double r480) { return r == 2160 ? r2160 : r == 1440 ? r1440 : r == 1080 ? r1080 : r == 720 ? r720 : r480; }
 /* Number#toFixed(1): half-way cases round up on the exact decimal value, as the web shows sizes */
@@ -212,13 +213,29 @@ static int lang_score(const char *raw, const char *l) { int ia = lang_index(pref
   if (ia >= 0 && m) { if (m & (1ull << ia)) sc += 60; else if (ie >= 0 && (m & (1ull << ie))) sc += 0; else if (multi) sc -= 20; else sc -= 160; } /* the user's audio named: first; else English (as one with none named, the original); only others named: last */
   if (is >= 0 && is != ia) { const char *sw[] = { "vost", "vostfr", "subbed", "subs", "sub", NULL }; int subWord = 0; for (int k = 0; sw[k]; k++) if (has_word(l, sw[k])) subWord = 1; if (subWord && (m & (1ull << is))) sc += 12; }
   return sc; }
+static int debrid_uncached(const char *nt) {
+  return strstr(nt, "download]") || strstr(nt, "(download)") || strstr(nt, "| download") || strstr(nt, "download to")
+    || strstr(nt, "uncached") || strstr(nt, "needs to download") || strstr(nt, "[tb-]") || strstr(nt, "[rd-]")
+    || strstr(nt, "[ad-]") || strstr(nt, "[pm-]") || strstr(nt, "[dl]") || strstr(nt, "\xe2\x8f\xb3") || strstr(nt, "\xe2\xac\x87");
+}
+#ifndef SB_BEST_PURE
+static int debrid_cached_mark(const char *nt) {
+  if (strstr(nt, "\xe2\x9a\xa1") || strstr(nt, "cached")) return 1;
+  for (const char *p = nt; (p = strchr(p, '[')); p++) {
+    int n = 0; while (p[1 + n] >= 'a' && p[1 + n] <= 'z') n++;
+    if (n >= 2 && n <= 3 && p[1 + n] == '+' && p[2 + n] == ']') return 1;
+  }
+  return 0;
+}
+#endif
 static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestRate *o, int *resOut) {
   char t[2048], l[2048]; best_stream_info(s, t, sizeof t); lower(t, l, sizeof l); blank(l, "._-[]()");
   int p2p = s->p2p;
   static const char *CAM[] = { "cam", "camrip", "hdcam", "ts", "hdts", "telesync", "tc", "telecine", "scr", "screener", "dvdscr" };
   for (size_t i = 0; i < sizeof CAM / sizeof CAM[0]; i++) if (has_word(l, CAM[i])) return 0;
-  if (!p2p) { char nt[1100], raw[1100]; snprintf(raw, sizeof raw, "%s %s", s->name, s->title); lower(raw, nt, sizeof nt); /* debrid, not in the cloud yet */
-    if (strstr(nt, "download]") || strstr(nt, "uncached") || strstr(nt, "needs to download") || strstr(nt, "\xe2\x8f\xb3")) return 0; }
+  char nt[1100] = "";
+  if (!p2p) { char raw[1100]; snprintf(raw, sizeof raw, "%s %s", s->name, s->title); lower(raw, nt, sizeof nt); /* debrid, not in the cloud yet */
+    if (debrid_uncached(nt)) return 0; }
   int sd = p2p ? seeds_of(t) : -1; if (p2p && sd >= 0 && sd < 8) return 0; /* a torrent needs a healthy swarm: a thin one stalls */
   const char *rl = best_res_of(t); int r = res_n(rl), rr = r ? r : 720; char hd[32], au[32], a0[32]; best_hdr_of(t, hd, sizeof hd); best_audio_of(t, au, sizeof au);
   snprintf(a0, sizeof a0, "%s", au); { char *sp = strchr(a0, ' '); if (sp) *sp = 0; }
@@ -244,6 +261,9 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   if (mb) sc += fmin(18, need / by_res(rr, 20, 10, 6, 3, 1.5) * 8); /* more bitrate for the same picture: better */
   double line = mbps ? mbps : (p2p ? 40 : 100), cap = p2p ? fmin(line, sd > 0 ? 2 + sd * 0.8 : 4) : line; /* a swarm gives roughly 0.8 Mbps a seed (1.5 promised too much: an anime swarm far away, a few seeds, crawled) */
   sc += p2p ? (sd < 0 ? -80 : fmin(45, 7 * log(sd + 1) / M_LN2) - 35) : 40; /* seeds unknown: its health can't be told */
+#ifndef SB_BEST_PURE
+  if (!p2p && debrid_cached_mark(nt)) sc += 8; /* instant cached debrid ([TB+], [RD+], ⚡) ahead of unmarked direct links */
+#endif
   if (!o) return 1;
   o->s = s; o->sc = sc; o->need = need; o->cap = cap; o->mute = mute; o->nodec = nodec; if (resOut) *resOut = r;
   /* the summary: "4K  ·  DV HDR10  ·  EAC3 Atmos 5.1  ·  29.3 GB  ·  484 seeds" */
@@ -292,7 +312,7 @@ void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, Be
   int ten = has_word(l, "10bit") || strstr(l, "10 bit") || has_word(l, "hi10") || has_word(l, "hi10p"), hevc = has_word(l, "x265") || has_word(l, "hevc") || has_word(l, "h265") || strstr(l, "h 265");
   int avc = has_word(l, "x264") || has_word(l, "h264") || strstr(l, "h 264") || has_word(l, "avc"), hi10 = (has_word(l, "hi10") || has_word(l, "hi10p") || (ten && avc)) && !hevc;
   int maxr = c->maxRes ? c->maxRes : 1080;
-  int unc = 0; if (!p2p) { char nt[1100], raw[1100]; snprintf(raw, sizeof raw, "%s %s", s->name, s->title); lower(raw, nt, sizeof nt); unc = strstr(nt, "download]") || strstr(nt, "uncached") || strstr(nt, "needs to download") || strstr(nt, "\xe2\x8f\xb3"); }
+  int unc = 0; if (!p2p) { char nt[1100], raw[1100]; snprintf(raw, sizeof raw, "%s %s", s->name, s->title); lower(raw, nt, sizeof nt); unc = debrid_uncached(nt); }
   int dm = best_dts_mode(), dts = dm != 2 && strstr(au, "DTS") != NULL, thd = strstr(au, "TrueHD") != NULL, cdts = dm == 1 ? 1 : c->dts, mute = ((dts && !cdts) || (thd && !c->truehd)) && !other_audio(l);
   double need = mb ? mb * 8 / (durMin * 60) * (p2p ? 1.6 : 1.15) : 0, /* (the pick's own headroom: the warning agrees with it) */ line = mbps > 0 ? mbps : 0, cap = p2p ? (line > 0 ? fmin(line, sd > 0 ? 2 + sd * 0.8 : 4) : (sd > 0 ? 2 + sd * 0.8 : 0)) : line;
   char rb[16]; snprintf(rb, sizeof rb, "%dp", maxr >= 2160 ? 2160 : maxr);
@@ -360,6 +380,7 @@ static struct { int capsReady, capsSure, dtsCfg, speedReady, speedOk; TvCaps cap
 
 /* ---- what the TV can show and decode ---------------------------------------------------------------- */
 static TvCaps caps; static int capsKnown = -1, capsAsking;
+static int webos_major(void);
 typedef struct { void (*cb)(const TvCaps *, void *); void *ud; } CapsWait;
 static CapsWait capsWaits[8]; static int nCapsWaits;
 const TvCaps *best_caps(void) {
@@ -375,13 +396,19 @@ const TvCaps *best_caps(void) {
 static const char *learned_key(const char *what) { return !strcmp(what, "dts") ? "dtsLearned" : what; }
 /* Settings > Audio > DTS sound: "auto" (playback finds out), "convert" (always converted), "off" (the TV plays it) */
 int best_dts_mode(void) { const char *m = store_get("dtsMode", "auto"); return !strcmp(m, "convert") ? 1 : !strcmp(m, "off") ? 2 : 0; }
+/* LG's 2025 and later sets (webOS 25 = release 10.x, webOS 26 = 11.x: OLED C5/G5 and the like) have no DTS decoder
+   at all. Their pipeline still plays the picture of a DTS file, often with no error 200 for the sound, so "3 s of play
+   without an error" taught Auto a wrong "yes" there and nothing was ever converted again. On these sets DTS counts as
+   not decoded whatever was learned; Settings > Audio > DTS sound > Off still leaves it to the TV (a TV whose codecs
+   were restored by hand). */
 /* once, from this version: what the local stream taught before is forgotten (a failed restart there could end the next
-   attempt too), so each TV tries the converted stream again; what the TV taught about DTS stays */
+   attempt too), so each TV tries the converted stream again; on a set with no DTS decoder a "yes" learned for DTS goes too */
 static void learned_reset_once(void) {
   static int done; if (done) return; done = 1;
   if (!strcmp(store_get("learnedReset", ""), "3")) return; /* (3: 1.1.2 forgets again, as a slow torrent could have taught "no" before) */
   const cJSON *o = store_node("tvCaps2");
-  if (cJSON_IsObject(o) && (cJSON_GetObjectItemCaseSensitive(o, "hlsHevcOk") || cJSON_GetObjectItemCaseSensitive(o, "dv81Hls"))) {
+  const cJSON *dl = cJSON_IsObject(o) ? cJSON_GetObjectItemCaseSensitive(o, "dtsLearned") : NULL; int dropDts = cJSON_IsTrue(dl) && best_tv_lacks_dts();
+  if (cJSON_IsObject(o) && (cJSON_GetObjectItemCaseSensitive(o, "hlsHevcOk") || cJSON_GetObjectItemCaseSensitive(o, "dv81Hls") || dropDts)) {
     cJSON *n = cJSON_Duplicate(o, 1);
     if (n) { cJSON_DeleteItemFromObjectCaseSensitive(n, "hlsHevcOk"); cJSON_DeleteItemFromObjectCaseSensitive(n, "dv81Hls"); store_set_node("tvCaps2", n); fprintf(stderr, "[best] the local stream's lessons forgotten once: tried again\n"); } }
   store_set("learnedReset", "3");
@@ -392,6 +419,7 @@ int best_learned(const char *what) {
   return cJSON_IsBool(v) ? cJSON_IsTrue(v) : -1;
 }
 void best_learn(const char *what, int yes) {
+  if (!strcmp(what, "dts") && yes && best_tv_lacks_dts()) return; /* (no decoder: a picture with no sound is not a yes) */
   if (best_learned(what) == !!yes) return;
   const cJSON *o = store_node("tvCaps2"); cJSON *n = cJSON_IsObject(o) ? cJSON_Duplicate(o, 1) : cJSON_CreateObject(); if (!n) return;
   cJSON_DeleteItemFromObjectCaseSensitive(n, learned_key(what)); cJSON_AddBoolToObject(n, learned_key(what), yes != 0); store_set_node("tvCaps2", n);
@@ -487,6 +515,7 @@ static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
   caps = *c; capsKnown = 1; capsAsking = 0;
   { char snd[300], pic[300]; best_tv_configs(snd, sizeof snd, pic, sizeof pic); if (strcmp(snd, "?")) store_set("tvCfgSound", snd); if (strcmp(pic, "?")) store_set("tvCfgPic", pic); } /* (the reports' sink and picture lines, the next starts too) */
   if (best_learned("dts") >= 0) caps.dts = best_learned("dts"); /* learned while the worker asked */
+  if (best_tv_lacks_dts()) caps.dts = 0;
   if (sure) { /* kept only when the TV answered: a guess serves this run only */
   cJSON *n = cJSON_CreateObject(); cJSON_AddNumberToObject(n, "maxRes", c->maxRes); cJSON_AddBoolToObject(n, "hdr", c->hdr); cJSON_AddBoolToObject(n, "dv", c->dv);
   cJSON_AddBoolToObject(n, "av1", c->av1); cJSON_AddBoolToObject(n, "truehd", c->truehd); if (dtsCfg >= 0) cJSON_AddBoolToObject(n, "dtsCfg", dtsCfg);
@@ -511,7 +540,7 @@ static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
 #define WARM_MS 1000
 #define END_MS 7000
 static struct { volatile int stop; Uint32 t0; long long bytes; pthread_mutex_t mu; volatile int piece, refused; } SP = { 0, 0, 0, PTHREAD_MUTEX_INITIALIZER, SPEED_PIECE, 0 };
-static int speedBusy; static double speedAt; static void (*speedCb)(int, double, void *); static void *speedUd; static volatile int speedDropped;
+static int speedBusy; static volatile int speedBg; static double speedAt; static void (*speedCb)(int, double, void *); static void *speedUd; static volatile int speedDropped;
 typedef struct { long long got; } SpeedRun; /* one piece's bytes, taken back if it did not answer 2xx */
 static int speed_sink(const unsigned char *p, size_t n, void *ud) {
   (void)p; Uint32 el = SDL_GetTicks() - SP.t0;
@@ -520,7 +549,7 @@ static int speed_sink(const unsigned char *p, size_t n, void *ud) {
   return 1;
 }
 static void *speed_one(void *arg) {
-  (void)arg; int refused = 0;
+  (void)arg; plat_thread_background(10); int refused = 0;
   for (;;) { Uint32 el = SDL_GetTicks() - SP.t0; if (SP.stop || el >= END_MS) break;
     char url[96]; snprintf(url, sizeof url, SPEED_BASE "%d", SP.piece); SpeedRun r = { 0 };
     int st = net_stream_sync(url, (int)(END_MS - el) + 300, speed_sink, &r);
@@ -530,13 +559,13 @@ static void *speed_one(void *arg) {
   return NULL;
 }
 static void *speed_boss(void *arg) {
-  (void)arg; pthread_t w[SPEED_WORKERS]; int nw = 0;
+  (void)arg; plat_thread_background(10); pthread_t w[SPEED_WORKERS]; int nw = 0;
   for (int i = 0; i < SPEED_WORKERS; i++) if (!pthread_create(&w[nw], NULL, speed_one, NULL)) nw++;
   while (!SP.stop && SDL_GetTicks() - SP.t0 < END_MS) SDL_Delay(20);
   Uint32 now = SDL_GetTicks(); SP.stop = 1;
   for (int i = 0; i < nw; i++) pthread_join(w[i], NULL);
   double secs = fmax(0.5, ((double)((now - SP.t0) < END_MS ? (now - SP.t0) : END_MS) - WARM_MS) / 1000), mbps = floor(SP.bytes * 8 / secs / 1e5 + 0.5) / 10;
-  fprintf(stderr, "[best] speed: %.1f Mbps (%lld bytes in %.1f s, pieces of %.1f MB)%s%s\n", mbps, SP.bytes, secs, SP.piece / 1e6, speedDropped ? ", cancelled" : "", SP.refused ? ", the test server refused some" : "");
+  fprintf(stderr, "[best] speed%s: %.1f Mbps (%lld bytes in %.1f s, pieces of %.1f MB)%s%s\n", speedBg ? " (bg)" : "", mbps, SP.bytes, secs, SP.piece / 1e6, speedDropped ? ", cancelled" : "", SP.refused ? ", the test server refused some" : "");
   if (SP.refused) fprintf(stderr, "[best] speed: the test server answered %d\n", SP.refused);
   pthread_mutex_lock(&mailMu); mail.speedOk = SP.bytes > 0 && mbps > 0; mail.mbps = mbps; mail.speedReady = 1; pthread_mutex_unlock(&mailMu);
   return NULL;
@@ -546,19 +575,32 @@ double best_speed_live(void) { /* the speed so far, once the first second has pa
   pthread_mutex_lock(&SP.mu); long long by = SP.bytes; pthread_mutex_unlock(&SP.mu); return by * 8.0 / ((el - WARM_MS) / 1000.0) / 1e6; }
 double best_net_mbps(void) { return atof(store_get("netMbps", "0")); }
 int best_speed_busy(void) { return speedBusy; }
+int best_speed_bg(void) { return speedBusy && speedBg; }
 double best_speed_since(void) { return speedBusy ? app_now() - speedAt : -1; }
-void best_speed_run(void (*cb)(int, double, void *), void *ud) {
-  if (speedBusy) return;
-  speedBusy = 1; speedAt = app_now(); speedCb = cb; speedUd = ud; speedDropped = 0;
+static void speed_start(int bg, void (*cb)(int, double, void *), void *ud) {
+  speedBusy = 1; speedBg = bg; speedAt = app_now(); speedCb = cb; speedUd = ud; speedDropped = 0;
   SP.stop = 0; SP.bytes = 0; SP.piece = SPEED_PIECE; SP.refused = 0; SP.t0 = SDL_GetTicks();
-  pthread_t t; if (pthread_create(&t, NULL, speed_boss, NULL)) { speedBusy = 0; if (cb) cb(0, 0, ud); return; } pthread_detach(t);
+  pthread_t t; if (pthread_create(&t, NULL, speed_boss, NULL)) { speedBusy = 0; speedBg = 0; speedCb = NULL; speedUd = NULL; if (cb) cb(0, 0, ud); return; } pthread_detach(t);
+}
+void best_speed_run(void (*cb)(int, double, void *), void *ud) {
+  if (speedBusy) {
+    if (speedBg && !speedDropped) { speedBg = 0; speedCb = cb; speedUd = ud; }
+    return;
+  }
+  speed_start(0, cb, ud);
+}
+void best_speed_run_bg(void) {
+  if (speedBusy) return;
+  speed_start(1, NULL, NULL);
 }
 void best_speed_cancel(void) { if (!speedBusy) return; speedDropped = 1; SP.stop = 1; }
 static void speed_landed(int ok, double mbps) {
-  speedBusy = 0; if (speedDropped) return;
+  void (*cb)(int, double, void *) = speedCb; void *ud = speedUd;
+  speedBusy = 0; speedBg = 0; speedCb = NULL; speedUd = NULL;
+  if (speedDropped) return;
   if (ok) { char b[32]; snprintf(b, sizeof b, "%.1f", mbps); size_t n = strlen(b); if (n > 2 && !strcmp(b + n - 2, ".0")) b[n - 2] = 0; store_set("netMbps", b);
     snprintf(b, sizeof b, "%.0f", (double)time(NULL) * 1000); store_set("netAt", b); }
-  if (speedCb) speedCb(ok, mbps, speedUd);
+  if (cb) cb(ok, mbps, ud);
 }
 
 /* ---- choosing for Play ------------------------------------------------------------------------------- */

@@ -99,6 +99,7 @@ static int key_from_phone(const char *raw) {
   return 1;
 }
 
+
 /* ---- the work queue ------------------------------------------------------------------------------ */
 enum { E_OK = 0, E_BADKEY, E_NET };
 typedef struct Job { struct Job *next; char type[8], id[16], lang[8], key[420]; int light, err; unsigned gen; Loc *v; int none; } Job;
@@ -250,7 +251,7 @@ static void drain(void) {
   if (!inited) tmdb_init(); /* on first use: nothing to start at launch */
   unsigned f = app_frame(); if (f == lastFrame) return; lastFrame = f;
   pthread_mutex_lock(&mu); int kg = phoneKeyGen != seenKeyGen; if (kg) { seenKeyGen = phoneKeyGen; snprintf(key, sizeof key, "%s", phoneKey); } pthread_mutex_unlock(&mu);
-  if (kg || resetReq || strcmp(tabLang, i18n_lang())) { resetReq = 0; snprintf(tabLang, sizeof tabLang, "%s", i18n_lang()); reset(); }
+  if (kg || resetReq || strcmp(tabLang, i18n_meta_lang())) { resetReq = 0; snprintf(tabLang, sizeof tabLang, "%s", i18n_meta_lang()); reset(); }
   if (nent > MAX_ENT) evict();
   if (!haveDone) return;
   pthread_mutex_lock(&mu); Job *list = done; done = NULL; haveDone = 0; pthread_mutex_unlock(&mu);
@@ -259,7 +260,7 @@ static void drain(void) {
 static void enqueue(const char *type, const char *id, int light, int first) {
   Job *j = calloc(1, sizeof *j);
   snprintf(j->type, sizeof j->type, "%s", !strcmp(type, "series") ? "series" : "movie"); snprintf(j->id, sizeof j->id, "%s", id);
-  snprintf(j->lang, sizeof j->lang, "%s", i18n_lang()); snprintf(j->key, sizeof j->key, "%s", key); j->light = light; j->gen = gen;
+  snprintf(j->lang, sizeof j->lang, "%s", i18n_meta_lang()); snprintf(j->key, sizeof j->key, "%s", key); j->light = light; j->gen = gen;
   pthread_mutex_lock(&mu);
   if (!workersOn) { workersOn = 1; for (int i = 0; i < WORKERS; i++) { pthread_t t; if (!pthread_create(&t, NULL, worker, NULL)) pthread_detach(t); } }
   if (first) { j->next = qHead; qHead = j; if (!qTail) qTail = j; }
@@ -282,9 +283,17 @@ void tmdb_init(void) {
   if (!key_ok(builtin)) builtin[0] = 0;
   char *t = read_file(keyPath, NULL); if (t) { strip_ws(t, key, sizeof key); free(t); }
   if (!key[0]) snprintf(key, sizeof key, "%s", builtin); /* a user's own key first, else the app's */
-  snprintf(tabLang, sizeof tabLang, "%s", i18n_lang());
+  snprintf(tabLang, sizeof tabLang, "%s", i18n_meta_lang());
   httpd_set_key_handler(key_from_phone);
 }
+/* the phone app: a key pasted in the app itself, checked against TMDB on a thread of its own */
+static volatile int tryRes = -2; /* -2 nothing asked, -1 checking, 0 refused, 1 kept */
+static void *try_main(void *arg) { char *k = arg; int ok = key_from_phone(k); free(k); tryRes = ok; return NULL; }
+int tmdb_key_try(const char *raw) {
+  if (tryRes == -1 || !raw) return 0; if (!inited) tmdb_init();
+  char *k = strdup(raw); if (!k) return 0; tryRes = -1; pthread_t t;
+  if (pthread_create(&t, NULL, try_main, k)) { free(k); tryRes = 0; return 0; } pthread_detach(t); return 1; }
+int tmdb_key_result(void) { int r = tryRes; if (r >= 0) { tryRes = -2; drain(); } return r; }
 int tmdb_has_key(void) { drain(); return key[0] != 0; }
 /* a call for another part of the app (collections): its URL and header with the key in use; 0 when there is none */
 /* the same from any thread (the pictures' workers): the key as it stands, nothing else touched */
@@ -327,7 +336,7 @@ int tmdb_episode(const TmdbLoc *L, int season, int episode, const char **name, c
 static void set_str(cJSON *o, const char *k, const char *v) { cJSON *x = cJSON_GetObjectItemCaseSensitive(o, k); if (cJSON_IsString(x)) cJSON_SetValuestring(x, v); else { cJSON_DeleteItemFromObjectCaseSensitive(o, k); cJSON_AddStringToObject(o, k, v); } }
 void tmdb_apply_meta(cJSON *m, const TmdbLoc *L) {
   if (!m || !L) return;
-  const char *ul = i18n_lang(); if (!strcmp(js_str(m, "_loc", ""), ul)) return;
+  const char *ul = i18n_meta_lang(); if (!strcmp(js_str(m, "_loc", ""), ul)) return;
   if (!L->light) set_str(m, "_loc", ul); /* a row's lookup (no episodes): the page's still applies later */
   if (*L->name && strcmp(L->name, js_str(m, "name", ""))) set_str(m, "locName", L->name);
   if (*L->overview) set_str(m, "description", L->overview);

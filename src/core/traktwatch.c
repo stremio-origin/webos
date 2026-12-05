@@ -224,3 +224,5 @@ void tw_forget(void) { wlActs[0] = 0;
   gen++; data_free(D); D = NULL; finish(0); W.loaded = 0; W.needM = W.needE = W.needP = 0; ver++; /* (writes still out: counted down as they come back) */
   free(PB); PB = NULL; npb = 0; pbActs[0] = 0;
   char p[1200]; disk_path(p, sizeof p); remove(p); store_remove("twHide"); store_remove("twPbDrop"); }
+
+void tw_reset(void) { tw_reload(); } /* (the older name) */

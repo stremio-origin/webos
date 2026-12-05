@@ -84,6 +84,21 @@ int i18n_init(const char *assetDir, const char *want) {
   return 1;
 }
 const char *i18n_lang(void) { return lang; }
+/* Spanish metadata by region (issue #126): TMDB's plain "es" gives whichever Spanish translation comes first, most
+   often Latin America's. Spain's own titles ("es-ES") unless the setting or a Latin American TV says otherwise */
+static int latam_region(const char *loc) {
+  if (!loc || strlen(loc) < 5 || (loc[2] != '-' && loc[2] != '_')) return 0;
+  static const char *R[] = { "MX", "US", "AR", "CO", "CL", "PE", "VE", "EC", "GT", "CU", "BO", "DO", "HN", "PY", "SV", "NI", "CR", "PA", "UY", "PR", "41" };
+  char r[3] = { (char)(loc[3] & ~32), (char)(loc[4] & ~32), 0 }; if (loc[3] >= '0' && loc[3] <= '9') { r[0] = loc[3]; r[1] = loc[4]; }
+  for (size_t i = 0; i < sizeof R / sizeof R[0]; i++) if (!strcmp(R[i], r)) return 1;
+  return 0;
+}
+const char *i18n_meta_lang(void) {
+  if (strcmp(lang, "es")) return lang;
+  const char *m = store_get("metaEs", "auto");
+  if (!strcmp(m, "es-ES") || !strcmp(m, "es-MX")) return !strcmp(m, "es-ES") ? "es-ES" : "es-MX";
+  return latam_region(store_get("tvUiLocale", NULL)) ? "es-MX" : "es-ES";
+}
 int i18n_rtl(void) { return rtl; }
 const char *T(const char *en) {
   if (!idx || !en) return en;

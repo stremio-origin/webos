@@ -1,0 +1,12 @@
+{
+"After how long without a key it comes on. Off: never": "Après combien de temps sans touche il s’active. Non : jamais",
+"15 min": "15 min",
+"30 min": "30 min",
+"60 min": "60 min",
+"Screensaver type": "Type d’économiseur d’écran",
+"Titles: the titles of the moment fill the screen. Dim: the screen only darkens, the picture stays": "Titres : les titres du moment remplissent l’écran. Assombrir : l’écran s’assombrit seulement, l’image reste",
+"Titles": "Titres",
+"Dim": "Assombrir",
+"Dim level": "Niveau d’assombrissement",
+"How dark the screen goes: 0% leaves it as it is, 100% turns it black": "À quel point l’écran s’assombrit : 0 % le laisse tel quel, 100 % le rend noir"
+}

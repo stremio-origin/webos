@@ -113,6 +113,11 @@ int profiles_add(const char *name, unsigned seed, int pal, char *outId, size_t c
   pr[npr++] = p; save(); if (outId) snprintf(outId, cap, "%s", p.id); fprintf(stderr, "[profiles] added %s (%d now)\n", p.id, profiles_count()); return 1; }
 int profiles_rename(const char *id, const char *name) { Profile *p = rec(id); if (!p || p->del || !name_ok(name)) return 0; if (!strcmp(p->name, name)) return 1; snprintf(p->name, sizeof p->name, "%s", name); stamp(p); save(); return 1; }
 int profiles_set_face(const char *id, unsigned seed, int pal) { Profile *p = rec(id); if (!p || p->del) return 0; p->seed = seed; p->pal = ((pal % PROF_PALETTES) + PROF_PALETTES) % PROF_PALETTES; stamp(p); save(); return 1; }
+/* a child's profile: its rows, search and recommendations keep to children's titles (core/kids.c) */
+int profiles_set_kids(const char *id, int on) { Profile *p = rec(id); if (!p || p->del || !strcmp(id, PROF_MAIN)) return 0; p->kids = on ? 1 : 0; stamp(p); save(); fprintf(stderr, "[profiles] %s %s\n", id, on ? "a child's" : "no longer a child's"); return 1; }
+int profiles_kids(const char *id) { const Profile *p = id ? profiles_get(id) : NULL; return p && !p->del && p->kids; }
+int profiles_kids_int(const char *id, const char *what, int def) { char k[64]; snprintf(k, sizeof k, "kids%s-%s", what, id ? id : ""); const char *v = store_root_get(k, NULL); return v ? atoi(v) : def; }
+void profiles_set_kids_int(const char *id, const char *what, int v) { char k[64], b[16]; snprintf(k, sizeof k, "kids%s-%s", what, id ? id : ""); snprintf(b, sizeof b, "%d", v); store_root_set(k, b); store_flush(); }
 int profiles_set_pin(const char *id, const char *pin4) { Profile *p = rec(id); if (!p || p->del) return 0;
   if (!pin4) p->pin[0] = 0; else { if (!pin_ok_form(pin4)) return 0; unsigned char b[6]; if (!rnd(b, 6)) return 0; char salt[16]; hexs(b, 6, salt); char h[40]; pin_hash(salt, pin4, h); snprintf(p->pin, sizeof p->pin, "%s$%s", salt, h); }
   stamp(p); save(); fprintf(stderr, "[profiles] %s %s\n", id, pin4 ? "locked" : "unlocked"); return 1; }
