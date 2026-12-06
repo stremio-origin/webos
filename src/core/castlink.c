@@ -5,6 +5,7 @@
 #include "core/castlink.h"
 #include "core/net.h"
 #include "core/seekprev.h"
+#include "core/profiles.h"
 #include "core/cast.h"
 #include "core/app.h"
 #include "core/keys.h"

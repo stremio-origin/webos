@@ -1,0 +1,12 @@
+{
+"After how long without a key it comes on. Off: never": "Depois de quanto tempo sem tocar numa tecla ele liga. Desligado: nunca",
+"15 min": "15 min",
+"30 min": "30 min",
+"60 min": "60 min",
+"Screensaver type": "Tipo de proteção de tela",
+"Titles: the titles of the moment fill the screen. Dim: the screen only darkens, the picture stays": "Títulos: os títulos do momento enchem a tela. Escurecer: a tela só escurece e a imagem fica",
+"Titles": "Títulos",
+"Dim": "Escurecer",
+"Dim level": "Nível de escurecimento",
+"How dark the screen goes: 0% leaves it as it is, 100% turns it black": "Quanto a tela escurece: 0% a deixa como está, 100% fica preta"
+}

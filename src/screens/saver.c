@@ -39,8 +39,11 @@ static struct {
 } SS;
 
 /* elsewhere than Home (a page, the guide, the sign-in): no screensaver, the screen only dims; a key brings it back */
-static int dimOn; static Tween dimA;
+static int dimOn, dimAlpha = 175; static Tween dimA;
 static double onAt; /* (when it came: how long it ran, for the log) */
+/* the Dim screensaver (Settings > Appearance > Screensaver type): how dark, 0..100 % of black over everything */
+static int dim_alpha_setting(void) { int p = atoi(store_get("ssDim", "70")); if (p < 0) p = 0; if (p > 100) p = 100; return (p * 255 + 50) / 100; }
+static int dim_mode(void) { return !strcmp(store_get("ssMode", "ambient"), "dim"); }
 int saver_on(void) { return SS.on || dimOn; }
 int saver_covers(void) { return SS.on && SS.fade.v >= 0.999f; }
 
@@ -140,13 +143,14 @@ volatile int saver_tv_hold = 1;
 void saver_tick(float dt) {
   double now = app_now(); saver_tv_hold = strcmp(store_get("ssDelay", "5"), "0") != 0;
   tween_tick(&SS.fade, dt); tween_tick(&dimA, dt);
-  if (dimOn && (player_open() || app_idle() < 1)) { dimOn = 0; tween_to(&dimA, 0, 0.35f, EASE_CSS_EASE); }
+  if (dimOn && ((player_open() && !player_paused()) || app_idle() < 1)) { dimOn = 0; tween_to(&dimA, 0, 0.35f, EASE_CSS_EASE); }
   if (!SS.on) {
     if (SS.freeAt && now >= SS.freeAt) { SS.freeAt = 0; for (int i = 0; i < 2; i++) { gfx_target_free(&SS.L[i].t); SS.L[i].ok = 0; } } /* the pictures give their memory back */
     if (now < SS.checkAt) return; SS.checkAt = now + 10;
     double m = atof(store_get("ssDelay", "5"));
     if (m <= 0 || (player_open() && !player_paused()) || app_idle() < m * 60 || dimOn) return;
-    if (!app_splash_done || SCR == SCR_LOGIN) { dimOn = 1; tween_to(&dimA, 1, 1.6f, EASE_CSS_EASE); fprintf(stderr, "[screensaver] dimmed\n"); return; } /* everywhere but the sign-in (and over a paused film) */
+    if (dim_mode()) { dimAlpha = dim_alpha_setting(); if (!dimAlpha) { SS.checkAt = now + 30; return; } dimOn = 1; tween_to(&dimA, 1, 2.0f, EASE_CSS_EASE); fprintf(stderr, "[screensaver] dim %d%%\n", atoi(store_get("ssDim", "70"))); return; } /* Dim: the screen only darkens, wherever the app is */
+    if (!app_splash_done || SCR == SCR_LOGIN) { dimAlpha = 175; dimOn = 1; tween_to(&dimA, 1, 1.6f, EASE_CSS_EASE); fprintf(stderr, "[screensaver] dimmed\n"); return; } /* everywhere but the sign-in (and over a paused film) */
     start(); return; }
   if (player_open() && !player_paused()) { saver_stop_for("a film plays again"); return; } /* (a film playing again ends it) */
   for (int i = 0; i < 2; i++) tween_tick(&SS.L[i].a, dt);
@@ -176,7 +180,7 @@ static void layer_draw(const SsLayer *l, float dim) {
   gfx_image(l->t.tex, x, y, w, h, 0, RGBA(c, c, c, (int)(255 * l->a.v + 0.5f)), 0, 1, 1, 0);
 }
 void saver_draw(void) {
-  if (dimA.v > 0.001f) gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(175 * dimA.v)));
+  if (dimA.v > 0.001f && dimAlpha > 0) gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(dimAlpha * dimA.v + 0.5f)));
   float fa = SS.fade.v; if (fa <= 0.001f) return;
   gfx_opacity_push(fa);
   const SsLayer *top = &SS.L[SS.top], *und = &SS.L[!SS.top];

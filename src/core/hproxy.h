@@ -18,14 +18,19 @@ void hproxy_tap_set(const char *localUrl, const HpTapOps *ops, void *ud); /* the
 void hproxy_tap_off(const char *localUrl);                    /* the tap let go (its ud released); the address still relays */
 
 /* A file whose only sound the TV can't decode, or whose picture is Dolby Vision profile 7, converted on this device
-   (libsbdts: video copied, a profile 7 picture as 8.1, the sound as Dolby Digital or as it is) and served as local HLS: /h/<id>/index.m3u8 and /h/<id>/<n>.ts, or, for a file without a keyframe index,
-   one stream /h/<id>/all.ts?t=<seconds>. One conversion at a time; calls for the main thread (the work is on threads) */
+   (libsbdts: video copied, a profile 7 picture as 8.1, the sound as Dolby Digital (Plus) or as it is) and served as local HLS: /h/<id>/index.m3u8 and /h/<id>/<n>.ts, or, for a file without a keyframe index,
+   one stream /h/<id>/all.ts?t=<seconds>, or as one plain file with byte ranges, /h/<id>/file.ts. One conversion at a time; calls for the main thread (the work is on threads) */
 typedef struct { int indexed, outCh, dvIn, dvOut; double dur; char vcodec[16], path[96]; } HlsConvInfo;
-enum { HC_NOINDEX = 1, HC_DV81 = 2, HC_COPYAUDIO = 4 };          /* the file is known to have no Cues; profile 7 as 8.1; the audio track as it is */
+enum { HC_NOINDEX = 1, HC_DV81 = 2, HC_COPYAUDIO = 4, HC_EAC3 = 8, HC_NODV = 16 }; /* the file is known to have no Cues; profile 7 as 8.1; the audio track as it is; decoded sound as E-AC3 (set by hls_conv_eac3); a Dolby Vision 7 / 8 picture as its HDR10 base */
 int  hls_conv_available(void);                                  /* the converter library is installed */
 void hls_conv_start(const char *url, int audioOrd, int flags);  /* audioOrd among the file's audio tracks (-1 the first DTS / TrueHD) */
 int  hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *info); /* 0 opening, 1 ready (url to load), -1 failed (why) */
 void hls_conv_stop(void);
+/* 1 (default): the converted stream's Dolby Digital track announced the DVB way (stream type 0x06 with an AC-3
+   descriptor saying "multichannel") instead of the TS writer's ATSC 0x81 with nothing about its channels; 0 as written */
+void hls_conv_ac3_dvb(int on);
+/* 1 (default): the decoded sound goes out as E-AC3 (Dolby Digital Plus), 0 as AC3; read by each hls_conv_start */
+void hls_conv_eac3(int on);
 /* how the conversion kept pace since its start: segments made, their length, the time making them and the part of it
    spent waiting for the source's bytes (seconds) */
 void hls_conv_pace(int *made, double *len, double *wall, double *reading);
