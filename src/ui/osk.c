@@ -1,5 +1,6 @@
 #include "ui/osk.h"
 #include "core/keys.h"
+#include "core/hit.h"
 #include "core/i18n.h"
 #include "ui/gfx.h"
 #include "ui/text.h"
@@ -36,13 +37,17 @@ int osk_key(Osk *k, int key, char *buf, size_t cap) {
   return 1;
 }
 void osk_tick(Osk *k, float dt) { tween_tick(&k->a, dt); nudge_tick(&k->nudge, dt); tween_tick(&k->fx, dt); tween_tick(&k->fy, dt); tween_tick(&k->fw, dt); }
+static Osk *oskHit;
+static void osk_focus(int r, int c) { if (oskHit && oskHit->open) { oskHit->r = r; oskHit->c = c; } }
 void osk_draw(Osk *k, float x, float y, float w) {
   float a = k->a.v; if (a <= 0.001f) return; (void)w;
+  if (k->open) oskHit = k;
   gfx_opacity_push(a); gfx_offset_push(0, 12 * (1 - a));
   float tx = x + key_x(k->r, k->c), ty = y + k->r * (KH + GAP), tw = key_w(k->r, k->c);
   if (!k->shown) { tween_set(&k->fx, tx); tween_set(&k->fy, ty); tween_set(&k->fw, tw); k->shown = 1; } else { tween_to(&k->fx, tx, 0.14f, EASE_OUT); tween_to(&k->fy, ty, 0.14f, EASE_OUT); tween_to(&k->fw, tw, 0.14f, EASE_OUT); }
   gfx_offset_push(nudge_x(&k->nudge), nudge_y(&k->nudge)); gfx_rrect(k->fx.v, k->fy.v, k->fw.v, KH, 14, ACC); gfx_offset_pop();
   for (int r = 0; r < 5; r++) for (int c = 0; c < ncols(r); c++) { float kx = x + key_x(r, c), ky = y + r * (KH + GAP), kw = key_w(r, c); int f = r == k->r && c == k->c; float nx = f ? nudge_x(&k->nudge) : 0, ny = f ? nudge_y(&k->nudge) : 0;
+    if (k->open) hit_add(kx, ky, kw, KH, osk_focus, NULL, r, c); /* (#87: LG remote pointer on the on-screen keyboard) */
     if (!f) gfx_rrect(kx, ky, kw, KH, 14, WHITE_A(r == 4 && c == 0 && k->shift ? 46 : 15)); uint32_t fg = f ? ACC_FG : WHITE_A(219);
     if (r < 4) { char s[2] = { ROWS[r][c], 0 }; if (k->shift && s[0] >= 'a' && s[0] <= 'z') s[0] -= 32; text_draw(s, kx + kw / 2 + nx, ky + (KH - text_line_height(26)) / 2 + ny, 26, 700, fg, 0, 0, ALIGN_CENTER); }
     else if (c == 0) text_draw(k->shift ? "ABC" : "abc", kx + kw / 2 + nx, ky + (KH - text_line_height(22)) / 2 + ny, 22, 700, fg, 0.5f, 0, ALIGN_CENTER);

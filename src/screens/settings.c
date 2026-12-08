@@ -103,7 +103,7 @@ static int lookList, openLookList; /* Appearance as the plain list (else two row
 #define NCAT 12
 #define MAXROWS 48
 static Setting profS[PROF_MAX + 2]; /* Profiles: each one (its editor), Add, Ask at start (screens/whos.c) */
-static Setting lookAcc, lookB[4], playBase[17], playS[13], audS[6], lookS[10], langS[44], langOpt, keyS[4], traktS[6], addonS[40], acctS[1], supS[10];
+static Setting lookAcc, lookB[4], playBase[17], playS[13], audS[8], lookS[10], langS[44], langOpt, keyS[4], traktS[6], addonS[40], acctS[1], supS[10];
 static Cat cats[NCAT]; static int ncat;
 static int cat_of(const Setting *opts) { for (int i = 0; i < ncat; i++) if (cats[i].opts == opts) return i; return -1; } /* a page by its rows (its place moves as pages come and go) */ /* (Keys leaves when this build carries every key) */
 
@@ -249,7 +249,7 @@ static void ts_row(void) { const char *v = store_get("torrentServer", ""); set_a
 static void ts_closed(void *ud) { (void)ud; play_layout(); S.dirty = 1; }
 static void play_layout(void) {
   int on = strcmp(store_get("bgTrailer", "true"), "false") != 0, n = 0;
-  playS[n++] = playBase[4]; if (best_on() && !home_rows_only()) playS[n++] = playBase[15]; /* (Play from Home: under the best stream, while it is on) */ playS[n++] = playBase[1]; /* (picture size, the next episode card and skip intro: in the Player studio, its row above) */ { const TvCaps *tc = best_caps(); if (tc && tc->dv) playS[n++] = playBase[7]; }
+  playS[n++] = playBase[4]; if (best_on() && !home_rows_only()) playS[n++] = playBase[15]; /* (Play from Home: under the best stream, while it is on) */ playS[n++] = playBase[1]; playS[n++] = playBase[16]; /* (#95: pointer during playback) */ /* (picture size, the next episode card and skip intro: in the Player studio, its row above) */ { const TvCaps *tc = best_caps(); if (tc && tc->dv) playS[n++] = playBase[7]; }
   playS[n++] = playBase[13]; /* torrents: how they connect, where they download, then their USB cache, last */
   ts_row(); playS[n++] = playBase[14];
   iUsb = n; playS[n++] = playBase[5]; /* the USB cache, last */
@@ -262,7 +262,7 @@ static void play_layout(void) {
     for (int i = 0; i < ncat; i++) if (cats[i].opts == lookS) cats[i].prev = "look"; set_count(lookS, n); }
   set_count(traktS, trakt_opts());
   set_count(supS, about_opts());
-  set_count(audS, strcmp(store_get("uiSound", "true"), "false") ? 6 : 5); /* the sound level: its last row, only while the sounds are on */
+  set_count(audS, strcmp(store_get("uiSound", "true"), "false") ? 8 : 7); /* the sound level: its last row, only while the sounds are on */
 }
 static void usb_row(void) {
   Setting *s = &playBase[5]; UsbDrive d; usbSeen = usb_serial();
@@ -287,6 +287,7 @@ static void build(void) {
   set_s(&lookB[3], "trailerPlace", "Where", "Behind Home fills the screen; In the poster grows the poster you rest on", TRP, 2, look_def("trailerPlace")); lookB[3].sub = 1;
   set_s(&playBase[4], "autoBest", "Play the best stream automatically", "", OO, 2, "false");
   set_s(&playBase[15], "playFromHome", "Play from Home", "OK on a poster starts it at once; hold OK for its page", OO, 2, "false"); playBase[15].sub = 1;
+  set_s(&playBase[16], "playerPtr", "Pointer during playback", "Keep the remote pointer active in the player to point at controls and the seek bar", OO, 2, "false"); /* (#95) */
   set_s(&playBase[7], "dv7Convert", "Dolby Vision for Blu-ray copies", "Their picture is converted on this TV so it shows in Dolby Vision, not HDR10", OO, 2, "true");
   set_s(&playBase[6], "bgTrailerVol", "Volume", "The sound comes up softly to this level", SVOL, 10, look_def("bgTrailerVol")); playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
   usb_row();
@@ -294,6 +295,10 @@ static void build(void) {
   set_s(&audS[1], "subsLang", "Default subtitles", "Chosen by itself when a film starts", LANG_OPTS, NLANGOPTS, "eng");
   { static const Opt SM[] = { { "all", "All subtitles" }, { "forced", "Forced only" } }; /* (PR #50: forced tracks are the lines in another language and the signs) */
     set_s(&audS[2], "subsMode", "Subtitle preference", "Forced only: just the lines in another language and the signs, from a forced track", SM, 2, "all"); }
+  { static const Opt SF[] = { { "all", "All" }, { "def", "Default language only" }, { "def+eng", "Default + English" }, { "eng", "English" }, { "eng,fre,gre", "English, French, Greek" }, { "eng,spa", "English, Spanish" }, { "eng,ara", "English, Arabic" }, { "eng,heb", "English, Hebrew" }, { "eng,ger", "English, German" }, { "eng,ita", "English, Italian" }, { "eng,por", "English, Portuguese" }, { "eng,tur", "English, Turkish" }, { "eng,dut", "English, Dutch" }, { "eng,pol", "English, Polish" }, { "eng,rum", "English, Romanian" }, { "eng,rus", "English, Russian" } }; /* (#162) */
+    set_s(&audS[3], "subsTrayFilter", "Subtitles shown", "Filter the subtitle tray to only chosen languages", SF, (int)(sizeof SF / sizeof SF[0]), "all"); }
+  { static const Opt SA[] = { { "auto", "Auto" }, { "center", "Center" }, { "left", "Left" }, { "right", "Right" } }; /* (#127) */
+    set_s(&audS[4], "subsAlign", "Subtitle alignment", "Auto right-aligns Hebrew, Arabic, Persian and Urdu; centers other languages", SA, 4, "auto"); }
   /* a subtitle height kept as one of the old six steps carries over to the % the player and its studio use */
   if (!store_get("subsPosPct", "")[0]) { static const int OLD[6] = { 3, 8, 13, 18, 23, 28 }; int i = atoi(store_get("subsPosition", "1")); char b[8]; snprintf(b, sizeof b, "%d", OLD[i < 0 || i > 5 ? 1 : i]); store_set("subsPosPct", b); }
   /* the audio language: Original (the film's own track, as it starts) first and by default, then a language, picked by
@@ -301,10 +306,10 @@ static void build(void) {
   { static Opt AUDO[NLANGOPTS]; AUDO[0].v = "orig"; AUDO[0].lb = "Original"; for (int i = 1; i < NLANGOPTS; i++) AUDO[i] = LANG_OPTS[i];
     if (!store_get("audOrigDone", NULL)) { if (strcmp(store_get("enableDefaultAudioTrack", "false"), "true")) store_set("defaultAudioTrack", "orig"); store_set("audOrigDone", "1"); } /* (once: the switch off was the original track) */
     set_s(&audS[0], "defaultAudioTrack", "Default audio language", "", AUDO, NLANGOPTS, "orig"); }
-  set_s(&audS[3], "dtsMode", "DTS sound", "Auto finds out what this TV plays. Convert if you are not sure. Off leaves it to the TV", DTSM, 3, "auto");
-  set_s(&audS[4], "uiSound", "Interface sounds", "A soft click as you move between titles", OO, 2, "true");
+  set_s(&audS[5], "dtsMode", "DTS sound", "Auto finds out what this TV plays. Convert if you are not sure. Off leaves it to the TV", DTSM, 3, "auto");
+  set_s(&audS[6], "uiSound", "Interface sounds", "A soft click as you move between titles", OO, 2, "true");
   { int v = atoi(store_get("uiSoundVol", "10")); if (v > 40) store_set("uiSoundVol", "40"); else if (v % 5 || v < 5) { char b[8]; snprintf(b, sizeof b, "%d", v < 5 ? 5 : (v + 2) / 5 * 5); store_set("uiSoundVol", b); } } /* (a level from before, or a phone's: the nearest one here, 40 at most) */
-  set_s(&audS[5], "uiSoundVol", "Interface sound level", "Of the TV\xe2\x80\x99s volume", UIVOL, 8, "10"); audS[5].sub = 1; /* (under the sounds, while they are on: play_layout) */
+  set_s(&audS[7], "uiSoundVol", "Interface sound level", "Of the TV\xe2\x80\x99s volume", UIVOL, 8, "10"); audS[7].sub = 1; /* (under the sounds, while they are on: play_layout) */
   set_s(&lookAcc, "accent", "Accent colour", "Dynamic: the colours of the title you open", ACCENT_OPTS, 20, look_def("accent")); /* first, right under its picture */
   set_s(&lookB[1], "clockFormat", "Clock", "24-hour or 12-hour time, everywhere the app shows it", CLOCKO, 2, look_def("clockFormat"));
   set_s(&lookB[2], "spoilers", "Spoilers", "", SPOILO, 3, look_def("spoilers")); /* the episodes not watched yet: their stills blurred, and their descriptions too if asked */
@@ -324,7 +329,7 @@ static void build(void) {
     { "General", "Playback", "set_play", "Best stream, next episode, torrents", NULL, playS, 6, 0 }, /* (the counts: play_layout) */
     { "General", home_rows_only() ? "Arrange rows" : "Home Studio", "pf_edit", "", "hdemo", NULL, 0, 0, 2 }, /* (the tab itself opens it, on Home; its page, the studio playing) */
     { "General", "Player Studio", "ps_picture", "", "pdemo", NULL, 0, 0, 1 }, /* (the tab itself opens it; its page, the studio playing) */
-    { "General", "Audio and subtitles", "set_aud", "Audio and subtitle languages, DTS, interface sounds", NULL, audS, 6, 0 }, /* (how subtitles look: Player Studio) */
+    { "General", "Audio and subtitles", "set_aud", "Audio and subtitle languages, DTS, interface sounds", NULL, audS, 8, 0 }, /* (how subtitles look: Player Studio) */
     { "General", "Appearance", "set_look", "Accent colour, screensaver, clock, trailers", "look", lookS, 6, 0 }, /* (only where Home cannot be customised whole: Home Studio holds all of it) */
     { "Account and system", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
     { "Account and system", "Profiles", "wn_people", "", NULL, profS, prof_opts(), 0 },

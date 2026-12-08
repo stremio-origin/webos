@@ -110,9 +110,9 @@ static void deliver(Job *j) {
   const char *url = js_str(o, "url", "");
   if (!*url) { j->cb(NULL, js_str(o, "err", "unavailable"), j->ud); cJSON_Delete(o); return; }
   Trailer *t = calloc(1, sizeof *t); const char *hls = js_str(o, "hls", "");
-  /* HLS when IMDb has it: its MP4s mark too few keyframes for the TV to seek; the background trailer keeps an MP4 (bg_order) */
-  if (*hls && !j->lq) { cpy(t->url, sizeof t->url, hls); cpy(t->alt, sizeof t->alt, url); cpy(t->mime, sizeof t->mime, "application/x-mpegurl"); }
-  else { cpy(t->url, sizeof t->url, url); cpy(t->mime, sizeof t->mime, "video/mp4"); }
+  /* (#161: prefer progressive MP4 over HLS — webOS 11.2 hangs on IMDb HLS streams; keep HLS as alt fallback) */
+  if (*url) { cpy(t->url, sizeof t->url, url); if (*hls && !j->lq) cpy(t->alt, sizeof t->alt, hls); cpy(t->mime, sizeof t->mime, "video/mp4"); }
+  else { cpy(t->url, sizeof t->url, hls); cpy(t->mime, sizeof t->mime, "application/x-mpegurl"); }
   if (j->lq) { int n = 0; const cJSON *d; cJSON_ArrayForEach(d, js_arr(o, "down")) if (n < 2 && cJSON_IsString(d) && *d->valuestring) cpy(t->down[n++], sizeof t->down[0], d->valuestring); }
   cpy(t->name, sizeof t->name, js_str(o, "name", "Trailer")); t->runtime = (int)js_num(o, "runtime", 0); cpy(t->source, sizeof t->source, js_str(o, "source", ""));
   const cJSON *s; cJSON_ArrayForEach(s, js_arr(o, "subs")) { if (t->nsubs >= TRAILER_MAX_SUBS) break; TrailerSub *d = &t->subs[t->nsubs++];
@@ -168,7 +168,7 @@ static void on_hls(int st, const unsigned char *body, size_t len, void *ud) {
 }
 static void reply(Job *j, cJSON *o) {
   if (j->sent) { cJSON_Delete(o); return; }
-  if (*js_str(o, "hls", "") && !j->lq) { HlsReq *r = malloc(sizeof *r); r->j = j; r->o = o; j->refs++;
+  if (!*js_str(o, "url", "") && *js_str(o, "hls", "") && !j->lq) { HlsReq *r = malloc(sizeof *r); r->j = j; r->o = o; j->refs++;
     net_get_timeout(js_str(o, "hls", ""), 4000, on_hls, r); return; }
   send(j, o);
 }
