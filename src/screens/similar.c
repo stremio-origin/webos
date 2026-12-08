@@ -16,6 +16,7 @@
 #include "core/net.h"
 #include "core/coll.h"
 #include "core/taste.h"
+#include "core/tmdb.h"
 
 #define COLS 6
 static struct { DetailParams p; ItemList items; int idx; char title[300], sub[200]; int loading, empty, person, coll, pendTmdb; double pendAt; unsigned collVer; char from[16], ckey[24]; double loadT0; struct { float x, y; int shown; Timer1 pop; } ring; Tween gridY; Timer1 fade; Nudge nudge; unsigned gen; } G;
@@ -38,9 +39,29 @@ static void on_person(int st, const unsigned char *body, size_t len, void *ud) {
     PT *t = &m->t[m->n++]; snprintf(t->id, sizeof t->id, "%s", tt); snprintf(t->name, sizeof t->name, "%s", nm); snprintf(t->type, sizeof t->type, "%s", !strcmp(js_str(js_obj(r, "s"), "value", ""), "1") ? "series" : "movie"); }
   net_json_free(j); person_show(m);
 }
+static void on_tmdb_person(int st, const unsigned char *body, size_t len, void *ud) { /* (#8: TMDB /person/{id}/combined_credits filmography) */
+  (void)len; if ((unsigned)(uintptr_t)ud != G.gen || SCR != SCR_SIM) return;
+  cJSON *j = st == 200 ? net_json(body) : NULL; if (!j) { G.loading = 0; G.empty = 1; return; }
+  itemlist_clear(&G.items); G.items.items = calloc(MAXPT, sizeof(Item)); G.items.n = 0;
+  const cJSON *lists[2] = { js_arr(j, "cast"), js_arr(j, "crew") };
+  for (int li = 0; li < 2; li++) { const cJSON *r; cJSON_ArrayForEach(r, lists[li]) {
+    if (G.items.n >= MAXPT) break;
+    int tid = (int)js_num(r, "id", 0); const char *mt = js_str(r, "media_type", ""), *nm = js_str(r, "title", js_str(r, "name", ""));
+    const char *pp = js_str(r, "poster_path", ""); if (tid <= 0 || !*nm || !*pp) continue;
+    char idb[24]; snprintf(idb, sizeof idb, "tmdb:%d", tid);
+    int dup = 0; for (int k = 0; k < G.items.n && !dup; k++) dup = !strcmp(G.items.items[k].id, idb);
+    if (dup) continue;
+    Item *it = &G.items.items[G.items.n++]; memset(it, 0, sizeof *it);
+    snprintf(it->id, sizeof it->id, "%s", idb); snprintf(it->type, sizeof it->type, "%s", !strcmp(mt, "tv") ? "series" : "movie");
+    snprintf(it->name, sizeof it->name, "%s", nm); snprintf(it->poster, sizeof it->poster, "https://image.tmdb.org/t/p/w342%s", pp);
+  } }
+  net_json_free(j); G.loading = 0; G.empty = G.items.n == 0; timer_start(&G.fade, 0.3f); G.idx = 0; G.ring.shown = 0;
+}
 static void person_load(void) {
   for (int i = 0; i < 8; i++) if (pmem[i].who[0] && !strcmp(pmem[i].who, G.p.it.id)) { person_show(&pmem[i]); return; } /* kept in memory */
-  const char *id = G.p.it.id; if (strncmp(id, "nm", 2)) { G.loading = 0; G.empty = 1; return; } for (const char *q = id + 2; *q; q++) if (*q < '0' || *q > '9') { G.loading = 0; G.empty = 1; return; }
+  const char *id = G.p.it.id;
+  if (!strncmp(id, "tp:", 3) && atoi(id + 3) > 0) { char path[96]; snprintf(path, sizeof path, "/person/%d/combined_credits", atoi(id + 3)); if (tmdb_request(path, on_tmdb_person, (void *)(uintptr_t)G.gen)) return; G.loading = 0; G.empty = 1; return; }
+  if (strncmp(id, "nm", 2)) { G.loading = 0; G.empty = 1; return; } for (const char *q = id + 2; *q; q++) if (*q < '0' || *q > '9') { G.loading = 0; G.empty = 1; return; }
   static const char *FILM = "wd:Q11424 wd:Q24869 wd:Q506240 wd:Q93204 wd:Q202866 wd:Q29168811 wd:Q17123180", *SER = "wd:Q5398426 wd:Q1259759 wd:Q526877 wd:Q581714";
   char q[1600]; snprintf(q, sizeof q, "SELECT ?imdb (SAMPLE(?l) AS ?lab) (MIN(?yy) AS ?yr) (MAX(?ser) AS ?s) (MAX(?sl) AS ?pop) WHERE { ?p wdt:P345 \"%s\" . "
     "{ ?f wdt:P161 ?p } UNION { ?f wdt:P57 ?p } UNION { ?f wdt:P58 ?p } ?f wdt:P345 ?imdb . FILTER(STRSTARTS(?imdb, \"tt\")) "

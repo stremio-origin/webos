@@ -24,7 +24,7 @@
 #include <time.h>
 #include <stddef.h>
 
-#define NF 7
+#define NF 8
 #define NB (NF + 1)          /* the categories, then the sort */
 #define COLS 5
 #define REM_MAX 200 /* a title taken out fades where it was in a grid of up to this many (the grid as it was is copied to find it); a longer one simply closes up */
@@ -37,9 +37,13 @@
 #define ROW0_Y (GRID_TOP + 36)
 #define RAIL_X 48.0f
 #define RAIL_Y 410.0f
-static const char *F_LB[NF] = { "All", "Movies", "Series", "Collections", "In progress", "Watched", "Not watched" }; /* (what it holds first, then how far it is watched) */
-static const char *F_IC[NF] = { "lib_all", "lib_movie", "lib_series", "lib_coll", "lib_prog", "lib_seen", "lib_new" };
+static const char *F_LB[NF] = { "All", "Movies", "Series", "Collections", "In progress", "Watched", "Not watched", "Plan to watch" }; /* (#6: Watchlist / Plan to watch) */
+static const char *F_IC[NF] = { "lib_all", "lib_movie", "lib_series", "lib_coll", "lib_prog", "lib_seen", "lib_new", "lib_new" };
 #define F_COLL 3 /* the collections the Library's films are in, one poster each */
+#define F_PLAN 7 /* (#6: pinned "Plan to watch" items) */
+static int lib_quick_f; /* (#9: 0 All, 1 IMDb 7+, 2 IMDb 8+, 3 Under 100 min) */
+static int lib_pinned(const char *id) { char k[SB_ID + 16]; snprintf(k, sizeof k, "libPin_%s", id); return !strcmp(store_get(k, "0"), "1"); }
+static void lib_pin_toggle(const char *id) { char k[SB_ID + 16]; snprintf(k, sizeof k, "libPin_%s", id); int on = !lib_pinned(id); store_set(k, on ? "1" : "0"); toast(on ? T("Added to Plan to watch") : T("Removed from Plan to watch"), 1800, NULL); }
 static const char *S_KEY[4] = { "added", "watched", "az", "year" };
 static const char *S_LB[4] = { "Recently added", "Recently watched", "A\xe2\x80\x93Z", "Newest" };
 
@@ -108,10 +112,18 @@ static int coll_cards(void) {
     c->nIn++; if (o->year && (!c->year || o->year < c->year)) c->year = o->year; if (o->added > c->added) c->added = o->added; if (o->seen > c->seen) c->seen = o->seen; }
   return L.nall - L.nreal != before || asks;
 }
+static int pass_quick(const LibIt *o) { /* (#9: Library rating / runtime quick filter) */
+  if (!lib_quick_f || o->ckey[0]) return 1;
+  const cJSON *m = sb_meta_cached(o->it.type, o->it.id); if (!m) return 1;
+  if (lib_quick_f == 1 || lib_quick_f == 2) { double r = atof(js_str(m, "imdbRating", "0")); return r >= (lib_quick_f == 2 ? 8.0 : 7.0); }
+  if (lib_quick_f == 3) { int rt = atoi(js_str(m, "runtime", "0")); return rt > 0 && rt <= 100; }
+  return 1;
+}
 static int pass(const LibIt *o, int f) {
   if (o->ckey[0] || f == F_COLL) return o->ckey[0] && f == F_COLL; /* (a collection's card: under Collections only) */
+  if (!pass_quick(o)) return 0;
   switch (f) { case 0: return 1; case 1: return !strcmp(o->it.type, "movie"); case 2: return !strcmp(o->it.type, "series");
-    case 4: return o->cw; case 5: return o->done; default: return !o->done && !o->cw; } /* (3: Collections, above) */
+    case 4: return o->cw; case 5: return o->done; case F_PLAN: return lib_pinned(o->it.id); default: return !o->done && !o->cw; } /* (3: Collections, above) */
 }
 static int sort_key(void) { const char *s = store_get("libSort", "added"); for (int i = 0; i < 4; i++) if (!strcmp(s, S_KEY[i])) return i; return 0; }
 static int g_sk;
@@ -252,7 +264,20 @@ int lib_warm(void) {
 }
 void lib_from_bar(void) { L.zone = 0; L.ri = L.tab; paint(); }
 static const Item *focused(void) { const LibIt *o = L.zone == 1 ? at(L.idx) : NULL; return o ? &o->it : NULL; }
+static void pick_random_unwatched(void) { /* (#6: "Pick Something for Me" random unwatched title) */
+  int cand[512], nc = 0;
+  for (int i = 0; i < L.nreal && nc < 512; i++) if (!L.all[i].done && !L.all[i].ckey[0]) cand[nc++] = i;
+  if (!nc) { toast(T("No unwatched titles in your Library"), 2200, NULL); return; }
+  int pick = cand[(unsigned)(time(NULL) ^ (unsigned)((unsigned)(app_now() * 1000.0) * 2654435761u)) % (unsigned)nc];
+  char msg[160]; snprintf(msg, sizeof msg, "%s: %s", T("Picked for you"), L.all[pick].it.name);
+  toast(msg, 2400, NULL); app_open_item(&L.all[pick].it);
+}
 static int key(int k) {
+  if (k == K_YELLOW) { pick_random_unwatched(); return 1; } /* (#6: Yellow = Pick Something for Me) */
+  if (k == K_GREEN) { /* (#9: Green = cycle Library rating/runtime quick filter) */
+    static const char *const QL[4] = { "Filter: All", "Filter: IMDb 7.0+", "Filter: IMDb 8.0+", "Filter: Under 100 min" };
+    lib_quick_f = (lib_quick_f + 1) % 4; L.idx = 0; render(); paint(); toast(T(QL[lib_quick_f]), 2000, NULL); return 1; }
+  if (k == K_BLUE && L.zone == 1) { const LibIt *o = at(L.idx); if (o && !o->ckey[0]) { lib_pin_toggle(o->it.id); render(); paint(); } return 1; } /* (#6: Blue = toggle Plan to watch pin) */
   if (L.zone == 0) {
     int r0 = L.ri;
     if (k == K_RIGHT) { if (L.ri < NB - 1) L.ri++; else nudge_start(&L.nudge, k); }

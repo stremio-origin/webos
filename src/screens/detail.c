@@ -38,7 +38,7 @@
 #define EP_W 617.0f   /* episode card 589 + gap */
 #define MAXBTN 9 /* (Play, Trailer, Collection, Similar, Library, Reviews, the eye, the mark) */
 #define MAXSEASON 64
-#define MAXPPL 7 /* the first of the cast (TMDB's, in billing order): seven faces, clear of the poster */
+#define MAXPPL 12 /* (#8: include directors & wider cast for filmography browsing) */
 #define PP_VIS 10
 #define PP_STEP 154.0f   /* a face's column 140 + 14 */
 #define BD 76.0f         /* a round button */
@@ -279,10 +279,13 @@ static void ppl_build(void) {
 }
 static void on_person_id(const char *imdb, void *ud) { /* a TMDB person: their IMDb id came, their films open */
   if ((unsigned)(uintptr_t)ud != D.gen || D.pIdx >= D.nppl || SCR != SCR_DETAIL) return; Person *p = &D.ppl[D.pIdx];
-  if (!imdb || !*imdb) { toast(T("No films found for this person"), 2600, NULL); return; } snprintf(p->id, sizeof p->id, "%s", imdb);
+  if (imdb && *imdb) snprintf(p->id, sizeof p->id, "%s", imdb);
+  else if (p->tid > 0) snprintf(p->id, sizeof p->id, "tp:%d", p->tid); /* (#8: TMDB filmography fallback when no IMDb id) */
+  else { toast(T("No films found for this person"), 2600, NULL); return; }
   extern void ppl_open_now(void); ppl_open_now(); }
 static void ppl_open(void) { if (D.pIdx < D.nppl && !D.ppl[D.pIdx].id[0] && D.ppl[D.pIdx].tid) { credits_person_imdb(D.ppl[D.pIdx].tid, on_person_id, (void *)(uintptr_t)D.gen); return; } extern void ppl_open_now(void); ppl_open_now(); }
-void ppl_open_now(void) { if (D.pIdx >= D.nppl) return; Person *p = &D.ppl[D.pIdx]; if (!p->id[0]) { toast(T("No films found for this person"), 2600, NULL); return; }
+void ppl_open_now(void) { if (D.pIdx >= D.nppl) return; Person *p = &D.ppl[D.pIdx]; if (!p->id[0] && p->tid > 0) snprintf(p->id, sizeof p->id, "tp:%d", p->tid); /* (#8: TMDB person filmography fallback) */
+  if (!p->id[0]) { toast(T("No films found for this person"), 2600, NULL); return; }
   DetailParams pp; memset(&pp, 0, sizeof pp); snprintf(pp.it.type, sizeof pp.it.type, "person"); snprintf(pp.it.id, sizeof pp.it.id, "%s", p->id); snprintf(pp.it.name, sizeof pp.it.name, "%s", p->name); snprintf(pp.it.poster, sizeof pp.it.poster, "%s", p->img);
   app_go(SCR_SIM, &pp, 0); }
 /* the facts under the meta line: the awards in gold (their first phrase), then where it comes from */

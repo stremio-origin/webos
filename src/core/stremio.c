@@ -1136,11 +1136,13 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
   if (own) { r->own = cJSON_Duplicate(own, 1); StreamPart *p = calloc(1, sizeof *p); p->req = r; copy_str(p->name, sizeof p->name, T("This title")); r->pending = r->count = 1;
     net_file("", on_own_streams, p); return r->tok; } /* (a file that is not there: answered on the next frame, never inside this call) */
   int idx = 0; const cJSON *ad;
+  int toMs = atoi(store_get("addonTimeout", "60")) * 1000; if (toMs < 5000) toMs = 5000; if (toMs > 60000) toMs = 60000; /* (#13: configurable addon timeout) */
   if (a) cJSON_ArrayForEach(ad, a) { if (!addon_serves(ad, "stream", type, vid)) continue; if (only >= 0 && idx != only) { idx++; continue; }
+    if (r->keep) { char ak[150], bk[168]; sb_addon_key(ad, ak, sizeof ak); snprintf(bk, sizeof bk, "adBest_%s", ak); if (!strcmp(store_get(bk, "true"), "false")) { idx++; continue; } } /* (#13: per-addon auto-best opt-out) */
     StreamPart *p = calloc(1, sizeof *p); p->req = r; p->idx = idx++; p->at = SDL_GetTicks(); copy_str(p->name, sizeof p->name, addon_name(ad));
     char base[SB_ADDON_BASE], url[SB_ADDON_REQ], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); addon_url(url, sizeof url, base, "stream", type, vid, NULL); addon_q_add(url, sizeof url, aq);
     r->pending++; if (!r->keep && kept_get(vid, p->idx)) { net_file("", on_kept_streams, p); continue; } /* (just asked by the check: its answer, on the next frame) */
-    net_get_timeout(url, 60000, on_streams, p); } /* slow debrid addons and on-demand scrapers can take 20-50 s: the official apps wait as long */
+    net_get_timeout(url, toMs, on_streams, p); } /* slow debrid addons and on-demand scrapers */
   r->count = r->pending; if (!r->pending) { done(0, ud); free(r); return 0; }
   if (ans) ans(r->pending, r->count, ud); /* (how many were asked, at once: a wait can say how many are left from its start) */
   return r->tok;
