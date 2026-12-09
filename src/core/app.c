@@ -62,6 +62,11 @@ static int appUp; /* the app is set up (a launch's parameters then act at once) 
 /* the parameters the app was launched or relaunched with, as JSON (webOS: its first argument; Android TV: the link's,
    {"cast":1}): "cast":1 or true = a phone opened it to play something, so no background trailer before its play */
 static char launchLink[400]; /* #129: a title named at launch ("contentTarget": "stremio:///detail/<type>/<id>[/<videoId>]"), opened once Home is there */
+/* with it, from the app that launched this one: "autoplay": true = a title not in Continue Watching plays its best
+   stream at once (when the best-stream setting is on) instead of opening its page; "callerId": "<app id>" = once that
+   play ends (Back, or the film's end with no next episode), the TV goes back to that app */
+static int launchPlay; static char launchCaller[128];
+static int launchWatch; static double launchWatchAt; /* 1: a play from the launch is on its way, 2: playing, 3: closed (waiting a moment: a next episode may follow) */
 #include "sbkeys.h"
 #ifndef SB_RELEASE
 #define SB_RELEASE 0
@@ -72,7 +77,12 @@ void app_launch_params(const char *json) {
   if (!SB_RELEASE && json && strstr(json, "devPlay")) { cJSON *j = cJSON_Parse(json); const cJSON *o = launch_obj(j); const char *u = js_str(o, "devPlay", ""), *t = js_str(o, "devTitle", ""); /* (a release build, tools/release.sh: never) */
     if ((!strncmp(u, "http://", 7) || !strncmp(u, "https://", 8)) && strlen(u) < sizeof app_dev_play) { snprintf(app_dev_title, sizeof app_dev_title, "%s", t); snprintf(app_dev_play, sizeof app_dev_play, "%s", u); fprintf(stderr, "[life] development: opened to play a stream\n"); } cJSON_Delete(j); }
   if (json && strstr(json, "contentTarget")) { cJSON *j = cJSON_Parse(json); const char *t = js_str(launch_obj(j), "contentTarget", ""); /* (webOS: inside "parameters"; #129 read only the top) */ /* (read as JSON: "\/" and the like as they are meant) */
-    if (!strncmp(t, "stremio:///detail/", 18) && strlen(t) < sizeof launchLink) { snprintf(launchLink, sizeof launchLink, "%s", t); fprintf(stderr, "[life] opened with a title to open (%s)\n", launchLink + 18); } cJSON_Delete(j); }
+    if (!strncmp(t, "stremio:///detail/", 18) && strlen(t) < sizeof launchLink) { snprintf(launchLink, sizeof launchLink, "%s", t); fprintf(stderr, "[life] opened with a title to open (%s)\n", launchLink + 18);
+      const cJSON *o = launch_obj(j), *ap = cJSON_GetObjectItem(o, "autoplay"); launchPlay = cJSON_IsTrue(ap) || (cJSON_IsNumber(ap) && ap->valueint == 1);
+      const char *cid = js_str(o, "callerId", ""); size_t n = strlen(cid), ok = n > 0 && n < sizeof launchCaller;
+      for (size_t i = 0; ok && i < n; i++) { char c = cid[i]; ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'; } /* (an app id: nothing else is ever sent on) */
+      snprintf(launchCaller, sizeof launchCaller, "%s", ok ? cid : ""); launchWatch = 0; }
+    cJSON_Delete(j); }
   const char *c = json ? strstr(json, "\"cast\"") : NULL; int on = 0;
   if (c) { c += 6; while (*c == ' ' || *c == ':') c++; on = (*c == '1' && !(c[1] >= '0' && c[1] <= '9')) || (!strncmp(c, "true", 4) && !((c[4] | 32) >= 'a' && (c[4] | 32) <= 'z')); } /* (exactly 1 or true: nothing else counts) */
   if (!on) return; fprintf(stderr, "[life] opened by a phone to play\n");
@@ -1145,10 +1155,27 @@ static void launch_link_tick(void) {
   ItemList cw; memset(&cw, 0, sizeof cw); int n = lib_cw_items(&cw), done = 0;
   for (int i = 0; i < n && !done; i++) { const Item *it = &cw.items[i]; if (strcmp(it->id, id) || (vid && *vid && strcmp(it->videoId, vid))) continue;
     Item c = *it; itemlist_clear(&cw); fprintf(stderr, "[life] the launch's title: as its Continue Watching card\n"); app_open_item(&c); done = 1; }
+  if (!done && launchPlay && best_on() && (strcmp(t, "series") || (vid && *vid))) { itemlist_clear(&cw); /* (a series plays an episode named, never a guess) */
+    fprintf(stderr, "[life] the launch's title: its best stream, as asked\n"); player_cast_best(t, id, vid && *vid ? vid : id, 0); done = 1; }
+  if (done && launchCaller[0]) { launchWatch = 1; launchWatchAt = NOW; }
   if (!done) { itemlist_clear(&cw); char u[420]; snprintf(u, sizeof u, "stremio:///detail/%s/%s%s%s", t, id, vid && *vid ? "/" : "", vid && *vid ? vid : ""); fprintf(stderr, "[life] the launch's title: its page\n"); app_open_external(u, NULL); }
 }
+/* the play the launch asked for has ended: back to the app that launched this one ("callerId"). A next episode or a
+   collection's next film starts a moment after the close: only a close that stays closed counts; a play that never
+   started (a title page opened instead, a stream not found) lets it go */
+static void launch_return_tick(void) {
+  if (!launchWatch) return;
+  int open = player_open();
+  if (launchWatch == 1) { if (open) launchWatch = 2; else if (NOW - launchWatchAt > 30) { launchWatch = 0; launchCaller[0] = 0; } return; }
+  if (launchWatch == 2) { if (!open) { launchWatch = 3; launchWatchAt = NOW; } return; }
+  if (open) { launchWatch = 2; return; } /* (the next episode: still watching) */
+  if (NOW - launchWatchAt < 4) return;
+  char p[200]; snprintf(p, sizeof p, "{\"id\":\"%s\"}", launchCaller); launchWatch = 0; launchCaller[0] = 0;
+  fprintf(stderr, "[life] the launch's play ended: back to the app that opened it\n");
+  plat_luna_send("luna://com.webos.applicationManager/launch", p);
+}
 void app_tick(float dt) {
-  launch_link_tick();
+  launch_link_tick(); launch_return_tick();
   { static int gone; if (sb_session_gone_take()) gone = 1; /* the account's session ended elsewhere: the sign-in, with a word (never over a film: once it closes) */
     if (gone && !player_open() && SCR != SCR_LOGIN) { gone = 0; app_overlay_close(); toast(T("Your Stremio sign-in ended on another device. Sign in again"), 4500, NULL); app_go(SCR_LOGIN, NULL, 1); } }
   DT = dt; NOW = SDL_GetTicks() / 1000.0; FRAME++; away_tick();
