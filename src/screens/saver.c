@@ -46,7 +46,7 @@ int saver_covers(void) { return SS.on && SS.fade.v >= 0.999f; }
 
 /* ---- the clock ---- */
 static void clock_update(void) {
-  time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm); char h[4], m[4]; if (app_clock_12()) snprintf(h, sizeof h, "%d", tm.tm_hour % 12 ? tm.tm_hour % 12 : 12); else snprintf(h, sizeof h, "%02d", tm.tm_hour); snprintf(m, sizeof m, "%02d", tm.tm_min);
+  time_t t = time(NULL); struct tm tm; app_localtime(t, &tm); char h[4], m[4]; if (app_clock_12()) snprintf(h, sizeof h, "%d", tm.tm_hour % 12 ? tm.tm_hour % 12 : 12); else snprintf(h, sizeof h, "%02d", tm.tm_hour); snprintf(m, sizeof m, "%02d", tm.tm_min);
   if (strcmp(h, SS.hh)) { if (SS.hh[0]) timer_start(&SS.hhNew, 0.8f); snprintf(SS.hh, sizeof SS.hh, "%s", h); } /* a new minute fades in; nothing else moves */
   if (strcmp(m, SS.mm)) { if (SS.mm[0]) timer_start(&SS.mmNew, 0.8f); snprintf(SS.mm, sizeof SS.mm, "%s", m); }
 }

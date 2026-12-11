@@ -3,6 +3,7 @@
 #ifndef SB_APP_H
 #define SB_APP_H
 #include <stdint.h>
+#include <time.h>
 #include "core/anim.h"
 #include "core/stremio.h"
 
@@ -95,6 +96,7 @@ void  app_clock_flash(void);   /* the bar's clock pill brightens once */
 void  accent_fade_time(float s); /* how long a new accent takes to fade in (0: the usual 0.75 s) */
 int   app_clock_12(void); /* Settings › Appearance › Clock: 12-hour (3:30 PM) rather than 24-hour (15:30) */
 void  app_fmt_hm(int h, int m, char *out, size_t cap); /* a time of day as that setting says */
+void  app_localtime(time_t t, struct tm *out); /* the time of day and the day by the TV's own offset, not the C library's (platform/plat.h) */
 void  app_clock_draw(float right, float y, float alpha); /* the pages' clock, its right edge at x (the player's too) */
 void  app_clock_top(void); /* the bar's clock over the start screen and the guide (main, last) */
 void  app_clock_face_next(void);   /* the next app_clock_draw shows the face of the one watching in its pill (the player) */

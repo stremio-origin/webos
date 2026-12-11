@@ -50,6 +50,7 @@ int plat_lifecycle(const SDL_Event *e) {
   return 0;
 }
 const char *plat_ui_locale(void) { return NULL; } /* the Mac preview: $LANG decides */
+int plat_tz_offset_min(void) { return PLAT_TZ_UNKNOWN; } /* (the Mac's own zone is the one its clock means: the library already reads it) */
 char *plat_luna_call(const char *uri, const char *payload, int timeoutMs) { (void)uri; (void)payload; (void)timeoutMs; return NULL; }
 unsigned long plat_luna_subscribe(const char *uri, const char *payload, PlatLunaCb cb, void *ud) { (void)uri; (void)payload; (void)cb; (void)ud; return 0; }
 unsigned long plat_luna_subscribe_app(const char *uri, const char *payload, PlatLunaCb cb, void *ud) { (void)uri; (void)payload; (void)cb; (void)ud; return 0; }

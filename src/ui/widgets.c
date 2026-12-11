@@ -240,8 +240,8 @@ void card_prep(CardPrep *cp, const Item *it, int wide, const char *artOverride) 
   else if (it->cw && it->newEp) { char nn[12]; snprintf(nn, sizeof nn, "%d", it->newEp); snprintf(cp->left, sizeof cp->left, "%s", it->newEp > 1 ? T1("{n} new episodes", "n", nn) : T("New episode")); cp->leftW = text_width(cp->left, 22, 700, 0.2f) + 26; }
   else if (it->cw && c && it->progress <= 0) { snprintf(cp->left, sizeof cp->left, "%s", T("Next episode")); cp->leftW = text_width(cp->left, 22, 700, 0.2f) + 26; } /* a series waiting at its next episode (part watched with no length known, Trakt's pause: its bar alone) */
   else if (it->airAt > 0) { /* Upcoming: when it airs, by the TV's own day */
-    time_t now = time(NULL), at = (time_t)it->airAt; struct tm a, b; localtime_r(&now, &a); localtime_r(&at, &b);
-    a.tm_hour = b.tm_hour = 12; a.tm_min = b.tm_min = a.tm_sec = b.tm_sec = 0; int days = (int)((mktime(&b) - mktime(&a) + 43200) / 86400); char nd[12]; snprintf(nd, sizeof nd, "%d", days);
+    time_t now = time(NULL), at = (time_t)it->airAt; struct tm a, b; app_localtime(now, &a); app_localtime(at, &b);
+    a.tm_hour = b.tm_hour = 12; a.tm_min = b.tm_min = a.tm_sec = b.tm_sec = 0; int days = (int)((timegm(&b) - timegm(&a) + 43200) / 86400); char nd[12]; snprintf(nd, sizeof nd, "%d", days);
     snprintf(cp->left, sizeof cp->left, "%s", days <= 0 ? T("Today") : days == 1 ? T("Tomorrow") : T1("In {n} days", "n", nd)); cp->leftW = text_width(cp->left, 22, 700, 0.2f) + 26; }
 }
 /* Home's live row: each channel a round badge (its logo on a deep gradient of its own colours), All channels the one

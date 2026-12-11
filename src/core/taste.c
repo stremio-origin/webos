@@ -25,7 +25,7 @@
 static unsigned ver = 1;
 unsigned taste_version(void) { return ver; }
 static double wall(void) { return (double)time(NULL); }
-static int today(void) { time_t t = time(NULL); struct tm lt; localtime_r(&t, &lt); return (lt.tm_year + 1900) * 1000 + lt.tm_yday; }
+static int today(void) { time_t t = time(NULL); struct tm lt; app_localtime(t, &lt); return (lt.tm_year + 1900) * 1000 + lt.tm_yday; }
 static long day_n(double t) { return (long)((t + 0) / 86400.0); }
 static int imdb_id(const char *id) { if (!id || strncmp(id, "tt", 2) || strlen(id) >= 16 || strlen(id) < 7) return 0; for (const char *p = id + 2; *p; p++) if (*p < '0' || *p > '9') return 0; return 1; }
 static void show_of(const char *id, char *out, size_t cap) { snprintf(out, cap, "%s", id ? id : ""); char *c = strchr(out, ':'); if (c) *c = 0; } /* an episode's show */
@@ -71,7 +71,7 @@ static int dev_kind(void) {
 static double lastAct;
 /* what came just before (this device): {"t": ended at, "e": 1 film finished, 2 episode finished, 3 dropped, "s": the show, "n": its episodes this sitting, "sd": a series' last episode watched at, "ft": a film finished at} */
 static void ctx_now(TcCtx *c, double now) {
-  memset(c, 0, sizeof *c); time_t t = (time_t)now; struct tm lt; localtime_r(&t, &lt); c->hour = lt.tm_hour; c->wday = lt.tm_wday; c->dev = dev_kind(); c->gapH = 999; c->seriesDoneDays = 999;
+  memset(c, 0, sizeof *c); time_t t = (time_t)now; struct tm lt; app_localtime(t, &lt); c->hour = lt.tm_hour; c->wday = lt.tm_wday; c->dev = dev_kind(); c->gapH = 999; c->seriesDoneDays = 999;
   const cJSON *L = store_node("tasteLast"); double te = js_num(L, "t", 0);
   if (te > 0) { c->gapH = (float)((now - te) / 3600.0); if (c->gapH < 3) { c->prevEnd = (int)js_num(L, "e", 0); c->sitting = (int)js_num(L, "n", 0); } }
   double sd = js_num(L, "sd", 0); if (sd > 0) c->seriesDoneDays = (float)((now - sd) / 86400.0);
@@ -165,7 +165,7 @@ static Job *snapshot(void) {
   const cJSON *r; double now = wall(); cJSON_ArrayForEach(r, store_node("tasteRest")) if (js_num(r, "z", 0) > now) nex = excl_add(j->excl, nex, maxS, r->string);
   TgInput *in = &j->in; in->seeds = j->seeds; in->nseeds = nseed; in->excl = (const char (*)[16])j->excl; in->nexcl = nex; in->quiet = j->quiet; in->nquiet = nq; in->now = now;
   lang2(store_get("defaultAudioTrack", ""), in->langs[0]); lang2(store_get("subsLang", ""), in->langs[1]); lang2(i18n_lang(), in->langs[2]); in->nlangs = 3;
-  { time_t t = (time_t)now; struct tm lt; localtime_r(&t, &lt); in->month = lt.tm_mon + 1; in->mday = lt.tm_mday; }
+  { time_t t = (time_t)now; struct tm lt; app_localtime(t, &lt); in->month = lt.tm_mon + 1; in->mday = lt.tm_mday; }
   { static TcStart st[400]; int n = starts_load(st, 400); TcCtx c; ctx_now(&c, now); float sum = 0; int k = 0; const cJSON *ss = starts(); (void)ss;
     for (const cJSON *e = starts() ? starts()->child : NULL; e; e = e->next) { if (cJSON_GetArraySize(e) < 14) continue; int h = (int)cJSON_GetArrayItem(e, 3)->valuedouble, rt = (int)cJSON_GetArrayItem(e, 13)->valuedouble; if (rt > 0 && abs(h - c.hour) <= 1) { sum += rt; k++; } }
     in->prefMin = k >= 3 ? sum / k : 0; (void)n; }

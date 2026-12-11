@@ -271,7 +271,7 @@ static void moment(void) { /* once a wait: a film, a resume, the nth episode in 
   int series = !strcmp(P.type, "series"); WA.film = !strcmp(P.type, "movie"); WA.resume = P.startAt > 1; WA.firstToday = 0;
   if (!series) { if (WA.film) { WA.binge = 0; WA.vid[0] = 0; } return; }
   if (strcmp(WA.vid, P.vid)) { WA.binge = WA.vid[0] ? WA.binge + 1 : 1; snprintf(WA.vid, sizeof WA.vid, "%s", P.vid); /* (another source of the same episode: not one more) */
-    time_t tt = time(NULL); struct tm lt; localtime_r(&tt, &lt); char d[16]; strftime(d, sizeof d, "%Y-%m-%d", &lt);
+    time_t tt = time(NULL); struct tm lt; app_localtime(tt, &lt); char d[16]; strftime(d, sizeof d, "%Y-%m-%d", &lt);
     if (strcmp(store_get("wlDay", ""), d)) { WA.firstToday = 1; store_set("wlDay", d); } }
 }
 static const char *loading_line(const char *st) {
@@ -1740,7 +1740,7 @@ static void src_choose(int i) {
   int same = P.tray.kind == 2; char v[SB_VID]; snprintf(v, sizeof v, "%s", same ? P.vid : P.tray.epvid); Stream s = P.srcs.g[r.g].items[r.i]; play_stream(&s, v, same && !wrong_file() ? video_time() : 0); /* (#102: not this film: the next source from the kept place) */
 }
 /* an episode not aired yet (its date after today): nothing to give away, and no still to blur */
-static int ep_unaired(const cJSON *e) { const char *rel = js_str(e, "released", js_str(e, "firstAired", "")); int y, m, d; if (sscanf(rel, "%d-%d-%d", &y, &m, &d) != 3) return 0; time_t now = time(NULL); struct tm *t = localtime(&now); int today = (t->tm_year + 1900) * 10000 + (t->tm_mon + 1) * 100 + t->tm_mday; return y * 10000 + m * 100 + d > today; }
+static int ep_unaired(const cJSON *e) { const char *rel = js_str(e, "released", js_str(e, "firstAired", "")); int y, m, d; if (sscanf(rel, "%d-%d-%d", &y, &m, &d) != 3) return 0; time_t now = time(NULL); struct tm tq; app_localtime(now, &tq); struct tm *t = &tq; int today = (t->tm_year + 1900) * 10000 + (t->tm_mon + 1) * 100 + t->tm_mday; return y * 10000 + m * 100 + d > today; }
 #ifdef SB_PHONE
 #define STUDIO_TAB 0 /* a phone: its own tray design, the studio at the end of the Style column */
 #else
@@ -3265,7 +3265,7 @@ static void draw_osd(void) {
     app_clock_face_next(); app_clock_draw(W - 64, 46, 1); /* (with profiles: the face of the one watching in its pill, as on the pages) */
     double d = dur(); if (d > 0 && !live_bcast()) { time_t t = time(NULL) + (time_t)(d - video_time()); /* (live: nothing ends) */
       static char s[64]; static long sMin = -1; static unsigned sLg; /* made again when its minute or the language changes */
-      if ((long)(t / 60) != sMin || sLg != i18n_gen()) { sMin = (long)(t / 60); sLg = i18n_gen(); struct tm tm; localtime_r(&t, &tm); char e[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, e, sizeof e); snprintf(s, sizeof s, "%s", T1("Ends at {t}", "t", e)); text_upper(s, sizeof s); }
+      if ((long)(t / 60) != sMin || sLg != i18n_gen()) { sMin = (long)(t / 60); sLg = i18n_gen(); struct tm tm; app_localtime(t, &tm); char e[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, e, sizeof e); snprintf(s, sizeof s, "%s", T1("Ends at {t}", "t", e)); text_upper(s, sizeof s); }
       txt_sh(s, W - 64, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(178), 1.6f, 0, ALIGN_RIGHT, 128); } /* a quiet line just under the clock's glass, in line with the time */
     gfx_offset_pop(); gfx_opacity_pop(); }
   /* bottom left: the title's art, S:E and its name, the info chips, year · genre · via addon (laid out from the bar up) */

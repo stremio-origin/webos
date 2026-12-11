@@ -216,7 +216,7 @@ static void topbar(int cur, float pill, float setF, float searchF, float libPing
   gfx_rrect(cornX + cornW / 2 - 0.75f, 50 - 14, 1.5f, 28, 0.75f, WHITE_A(56));
   corner(1, searchF, pkG); corner(0, setF, pkS);
   /* the clock: its pill as the bar's (the time centred in it) */
-  { float W0 = clock_w(), right = SB_W - (40 + 18), px = right - W0 - 18, pw = W0 + 36; char tm[16]; time_t now = time(NULL); struct tm lt; localtime_r(&now, &lt); app_fmt_hm(lt.tm_hour, lt.tm_min, tm, sizeof tm);
+  { float W0 = clock_w(), right = SB_W - (40 + 18), px = right - W0 - 18, pw = W0 + 36; char tm[16]; time_t now = time(NULL); struct tm lt; app_localtime(now, &lt); app_fmt_hm(lt.tm_hour, lt.tm_min, tm, sizeof tm);
     wglass(px, 50 - 34, pw, 68, 34, 0.85f, 3); float tw = text_width(tm, CLK_PX, 600, -0.6f); text_draw(tm, right - W0 + (W0 - tw) / 2, 50 - text_line_height(CLK_PX) / 2.0f, CLK_PX, 600, WHITE_A(230), -0.6f, 0, ALIGN_LEFT); }
   lglass_light(0);
 }
@@ -560,7 +560,7 @@ static void osd(float a, const char *fb, const char *peers, float usbLit) {
   gfx_rrect_v(0, H * 0.44f, W0, H * 0.56f * 0.54f, 0, BLACK_A(0), BLACK_A(140)); gfx_rrect_v(0, H * 0.44f + H * 0.56f * 0.54f, W0, H * 0.56f * 0.46f, 0, BLACK_A(140), BLACK_A(224)); gfx_rrect_v(0, 0, W0, 240, 0, BLACK_A(140), BLACK_A(0));
   app_clock_draw(W0 - 64, 46, 1);
   { static char s[64]; static long sMin = -1; static unsigned sLg; time_t et = time(NULL) + 38 * 60 + 41; /* (38:41 left, as the bar says) */
-    if ((long)(et / 60) != sMin || sLg != i18n_gen()) { sMin = (long)(et / 60); sLg = i18n_gen(); struct tm tm; localtime_r(&et, &tm); char e[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, e, sizeof e); snprintf(s, sizeof s, "%s", T1("Ends at {t}", "t", e)); text_upper(s, sizeof s); }
+    if ((long)(et / 60) != sMin || sLg != i18n_gen()) { sMin = (long)(et / 60); sLg = i18n_gen(); struct tm tm; app_localtime(et, &tm); char e[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, e, sizeof e); snprintf(s, sizeof s, "%s", T1("Ends at {t}", "t", e)); text_upper(s, sizeof s); }
     text_draw(s, W0 - 64, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(178), 1.6f, 0, ALIGN_RIGHT); }
   if (peers) { float tw = text_width(peers, 24, 600, 0), w = 16 + 10 + 12 + tw + 20 + 4;
     lglass_shell(72, 52, w, 46, 23, RGBA(10, 12, 22, 150), 1); gfx_circle(72 + 2 + 16 + 5, 52 + 23, 5, RGB(0x4a, 0xde, 0x80));

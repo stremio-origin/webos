@@ -343,10 +343,19 @@ void app_clock_flash(void) { clockFlashAt = NOW; } /* the bar's clock pill brigh
 int app_clock_12(void) { return !strcmp(store_get("clockFormat", "24"), "12"); }
 void app_fmt_hm(int h, int m, char *out, size_t cap) {
   if (app_clock_12()) snprintf(out, cap, "%d:%02d %s", h % 12 ? h % 12 : 12, m, h < 12 ? "AM" : "PM"); else snprintf(out, cap, "%02d:%02d", h, m); }
+/* the time of day, and the day, as the TV's own clock has them: the offset its settings service gives the app rather
+   than the C library's reading of the image's zone file. The TV keeps a zone file of its own and refreshes that one
+   with the city picked in Settings, so a zone whose DST rules changed reads an hour out through the library alone
+   (#169: Brazil dropped DST in 2019, a stale entry still adds the hour from November to February) */
+void app_localtime(time_t t, struct tm *out) {
+  int off = plat_tz_offset_min();
+  if (off == PLAT_TZ_UNKNOWN) { localtime_r(&t, out); return; } /* (a platform that does not say, or a TV that did not answer: the library, as before) */
+  time_t u = t + (time_t)off * 60; gmtime_r(&u, out); out->tm_isdst = 0; /* (the offset is in the epoch it reads) */
+}
 static void clock_tick(void) {
   timer_tick(&clockAnim, DT);
   if (NOW - clockAt < 1) return; clockAt = NOW;
-  time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm); char s[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, s, sizeof s);
+  time_t t = time(NULL); struct tm tm; app_localtime(t, &tm); char s[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, s, sizeof s);
   if (strcmp(s, clockTxt)) { int first = !clockTxt[0]; snprintf(clockOld, sizeof clockOld, "%s", clockTxt); snprintf(clockTxt, sizeof clockTxt, "%s", s); if (!first) timer_start(&clockAnim, clockQuick ? 0.12f : 0.6f); } clockQuick = 0;
 }
 /* a new minute: only the digits that changed crossfade, drifting a few px (the rest of the time stays still); the
@@ -1123,6 +1132,7 @@ void app_refresh_boards(void) { extern void board_invalidate(void); extern void 
 void app_init(void) {
   vig_tex(0); vig_tex(1); /* both shadings made at start: the first title page would make its own mid-zoom */
   topNav.want = -1; NOW = SDL_GetTicks() / 1000.0; lastIn = NOW; lastNav = NOW; bgMode = 0; tween_set(&toastA, 0);
+  plat_tz_offset_min(); /* the TV's own offset, asked once before the first clock is drawn (platform/plat.h) */
   accent_apply(); accent_tick(0); sync_init(); btr_init(); castlink_start(); whos_init();
   if (app_launch_cast) btr_cast_hold(20); /* opened by a phone to play something: no trailer before its play */ appUp = 1;
 }

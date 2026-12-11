@@ -28,6 +28,13 @@ void plat_thread_background(int nice);  /* the calling thread yields to the draw
 int plat_lifecycle(const SDL_Event *e);
 /* the TV's own UI language ("fr-FR"), asked once; NULL when the platform does not say */
 const char *plat_ui_locale(void);
+/* the offset the TV's clock puts on UTC, in minutes east of it, as the TV's own settings service gives it;
+   PLAT_TZ_UNKNOWN when the platform does not say. core/app.c's app_localtime() takes it over the C library's own
+   reading of the image's zone file: the TV keeps a second file (/var/luna/preferences/localtime), written with the
+   city picked in Settings, and a firmware that refreshes only that one leaves the image's a DST hour out for a zone
+   whose rules changed (#169) */
+#define PLAT_TZ_UNKNOWN 0x7fffffff
+int plat_tz_offset_min(void);
 /* a one-reply call to a system service, waited for at most timeoutMs; the reply's payload (malloc'd) or NULL.
    webOS: luna ("luna://com.webos.settingsservice/getSystemSettings"); elsewhere always NULL */
 char *plat_luna_call(const char *uri, const char *payload, int timeoutMs);
