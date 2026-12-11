@@ -6,6 +6,10 @@
 #include "core/applog.h"
 #include "cJSON.h"
 #include <SDL2/SDL_webOS.h>
+#ifndef SDL_VIDEO_DRIVER_WAYLAND
+#define SDL_VIDEO_DRIVER_WAYLAND 1 /* (the SDK's SDL is built without it; the TV's is Wayland: its window's wl_display) */
+#endif
+#include <SDL2/SDL_syswm.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,6 +119,21 @@ int plat_map_key(const SDL_KeyboardEvent *e) {
 const char *plat_device_name(void) { return devName; }
 
 int plat_text_input(void) { return 0; } /* the remote has no keyboard: the app draws one */
+/* measured on a 50UP78003LB (webOS 6.5.3, SDL 2.0.10): its WebOSShowScreenKeyboard makes a new registry, reads it back
+   with one wl_display_dispatch and then activates a text model with the seat and the factory the registry was to bind,
+   in a block malloc left as it was. An event already queued (the remote's OK let go) is dispatched instead: the factory
+   stays NULL (a crash at wl_proxy_marshal on NULL) or the seat stays garbage (a crash on a wild address). A roundtrip
+   just before leaves nothing queued, so its dispatch waits for the registry's answer */
+void plat_text_input_start(void) {
+  static int (*roundtrip)(void *); static int looked;
+  if (!looked) { looked = 1; void *h = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_NOLOAD); /* (SDL's own load: never a second copy) */
+    if (h) *(void **)(&roundtrip) = dlsym(h, "wl_display_roundtrip"); if (!roundtrip) fprintf(stderr, "[kbd] no wl_display_roundtrip: the system keyboard as before\n"); }
+  SDL_Window *w = SDL_GetKeyboardFocus(); if (!w) w = SDL_GetWindowFromID(1);
+  SDL_SysWMinfo info; SDL_zero(info); SDL_GetVersion(&info.version); /* (the TV's SDL version: an older SDL refuses a newer header's) */
+  if (roundtrip && w && SDL_GetWindowWMInfo(w, &info) && info.subsystem == SDL_SYSWM_WAYLAND && info.info.wl.display) roundtrip(info.info.wl.display);
+  else fprintf(stderr, "[kbd] no Wayland display (%s): the system keyboard as before\n", SDL_GetError());
+  SDL_StartTextInput();
+}
 
 #include <sys/resource.h>
 #include <sys/syscall.h>
