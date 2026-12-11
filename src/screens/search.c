@@ -5,6 +5,7 @@
 #include <SDL2/SDL.h>
 #include "screens/search.h"
 #include "core/keys.h"
+#include "platform/plat.h"
 #include "core/i18n.h"
 #include "ui/gfx.h"
 #include "ui/text.h"
@@ -39,7 +40,7 @@
 #define RIGHT_X (72.0f + 620)
 #define GRID_W (SB_W - 72 - RIGHT_X)
 static struct {
-  int zone; /* 0 kb (kr -1: the bar's keyboard button), 1 sug, 2 res */ int typing; /* the system keyboard types into the field */ int kr, kc, si, ri; char q[48]; unsigned tok; int built;
+  int zone; /* 0 kb (kr -1: the bar's keyboard button), 1 sug, 2 res */ int typing; /* the system keyboard types into the field */ double kbdAskAt; /* > 0: asked for, opened once nothing is held (kbd_open_tick) */ int kr, kc, si, ri; char q[48]; unsigned tok; int built;
   ItemList items; char sug[6][128]; int nsug; int loading, final;
   ItemList top, cat[NCAT]; int topDone, ncat, catDone[NCAT], topFail, catFail[NCAT], allFailed; double liveAt, catAt; int livePending, catPending;
   Tween kfx, kfy, kfw, caretX; double caretAt; int caretSeen; /* (the text cursor's glide and breath) */
@@ -206,8 +207,15 @@ static void leave(void) { kbd_stop(); } /* Search keeps its query and results fo
 static int is_lnk(const Item *it) { return !strcmp(it->type, "link"); }
 static const Item *focused(void) { return S.zone == 2 && S.ri < S.items.n && !is_coll(&S.items.items[S.ri]) && !is_lnk(&S.items.items[S.ri]) ? &S.items.items[S.ri] : NULL; } /* (a collection: no title menu) */
 static void ptr_off(void);
-static void kbd_start(void) { S.typing = 1; S.zone = 0; S.kr = -1; S.caretAt = app_now(); SDL_StartTextInput(); fprintf(stderr, "[search] the system keyboard asked for\n"); }
-static void kbd_stop(void) { if (!S.typing) return; S.typing = 0; SDL_StopTextInput(); }
+static void kbd_start(void) { S.typing = 1; S.zone = 0; S.kr = -1; S.caretAt = app_now(); S.kbdAskAt = app_now(); fprintf(stderr, "[search] the system keyboard asked for\n"); }
+static void kbd_stop(void) { if (!S.typing) return; S.typing = 0; if (S.kbdAskAt > 0) { S.kbdAskAt = 0; return; } /* (not opened yet: nothing to put away) */ SDL_StopTextInput(); }
+/* the system keyboard opens once the OK (or the pointer's click) that asked for it is let go: its release is then not
+   on its way while the TV's SDL reads the compositor's answer (plat_text_input_start), 0.6 s at most */
+static void kbd_open_tick(void) {
+  if (S.kbdAskAt <= 0) return;
+  int held = SDL_GetMouseState(NULL, NULL) != 0; { int n = 0; const Uint8 *ks = SDL_GetKeyboardState(&n); for (int i = 0; i < n && !held; i++) held = ks[i]; }
+  if (held && app_now() - S.kbdAskAt < 0.6) return;
+  S.kbdAskAt = 0; plat_text_input_start(); fprintf(stderr, "[search] the system keyboard opened%s\n", held ? " (a key still held)" : ""); }
 static void typed_crumb(const char *u) { char w[48]; int n = 0; for (const unsigned char *p = (const unsigned char *)u; *p; p++) if ((*p & 0xc0) != 0x80) n++; snprintf(w, sizeof w, "typed %d character%s", n, n == 1 ? "" : "s"); app_breadcrumb(w); } /* (how much, never what) */
 static void text_in(const char *u) { if (!S.typing || !u) return; if (!strcmp(u, "\b")) { type_key(NK + 1); return; } /* (the TV keyboard's delete key: #113) */ typed_crumb(u); if (is_link(u) && strlen(u) > 12) { link_set(u); return; } /* (a link pasted in whole) */ char q[64]; snprintf(q, sizeof q, "%s", S.q); size_t n = strlen(q); for (const char *p = u; *p && n < 40; p++) { unsigned char c = (unsigned char)*p; q[n++] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c; } q[n] = 0; set_q(q); } /* (letters as the on-screen keys type them) */
 /* what a real keyboard types while the system keyboard is not up (a platform that gets it: Android TV's air mice and
@@ -279,7 +287,7 @@ static void tick(float dt) {
   if (S.catPending && app_now() >= S.catAt) { S.catPending = 0; cat_go(); }
   if (S.staged && S.topDone && S.firstAt > 0 && app_now() - S.firstAt >= 0.9) merge(); /* (a slow catalog never holds the rest back) */
   { int k = 0; for (int i = 0; i < S.ngh; i++) if (app_now() - S.gh[i].goneAt < 0.2) S.gh[k++] = S.gh[i]; S.ngh = k; }
-  phone_tick();
+  phone_tick(); kbd_open_tick();
   int act = !topNav.active;
   float x, y, w; key_rect(key_at(S.kr, S.kc), &x, &y, &w);
   if (!S.kfShown) { tween_set(&S.kfx, x); tween_set(&S.kfy, y); tween_set(&S.kfw, w); S.kfShown = 1; } else { tween_to(&S.kfx, x, 0.14f, EASE_OUT); tween_to(&S.kfy, y, 0.14f, EASE_OUT); tween_to(&S.kfw, w, 0.14f, EASE_OUT); }

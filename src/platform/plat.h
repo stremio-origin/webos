@@ -17,6 +17,10 @@ void plat_window_size(int *w, int *h, Uint32 *flags);
 int plat_map_key(const SDL_KeyboardEvent *e);
 /* 1 when the platform types text for us (a keyboard on the Mac); 0 = the app shows its own keyboard */
 int plat_text_input(void);
+/* opens the system's own keyboard (SDL_StartTextInput). webOS: the SDL of webOS 6 and older asks the compositor for its
+   seat and keyboard factory with one wl_display_dispatch, not a roundtrip: an event already on its way is read instead,
+   and it goes on with pointers it never got (a crash in wl_proxy_marshal). The queue is emptied by a roundtrip first */
+void plat_text_input_start(void);
 /* the device's name for logs ("LG webOS 4.4.2 OLED55C9") */
 const char *plat_device_name(void);
 const char *plat_log_header(void);   /* a line for shared logs about this device (no names): "" where there is nothing (core/applog.c has the default) */
