@@ -18,6 +18,7 @@
 - Seek previews: a picture of the film on the seek bar, for debrid and direct links
 - Trakt: link with a code, scrobbling, rows on Home, watched marks and Continue Watching from Trakt
 - Home, Discover, Library and Search, with the addons from your Stremio account
+- Search filters, more results as you scroll and [optional anime autocomplete](docs/anime-search.md)
 - Profiles: up to five people per account, with faces and an optional lock. They follow your Stremio account, and addons can be on or off per profile
 - Home Studio: three Home layouts (Classic, Cinema, Unfold), Arrange rows, trailers in the poster, and Play from Home
 - Player Studio: try the player's settings on a playing sample
