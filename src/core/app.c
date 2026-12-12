@@ -33,6 +33,7 @@
 #include "core/hit.h"
 #include "ui/qrcard.h"
 #include "core/sync.h"
+#include "core/setsync.h"
 #include "core/update.h"
 #include "screens/streams.h"
 #include "screens/livepeek.h"
@@ -405,6 +406,24 @@ void app_clock_draw(float right, float y, float alpha) {
   if (wf) { float fd = CLOCK_FACE, fy = fpy + fph / 2, fx = app_rtl() ? fpx + fpw - CLOCK_IN - fd / 2 : fpx + CLOCK_IN + fd / 2; whos_bar_face(fx, fy, fd, 0); /* (where the glass drawn puts it: the bar's or the player's) */
     if (nameW > 1) { float a = clampf((nameW / (nmW > 1 ? nmW : 1) - 0.4f) / 0.6f, 0, 1); gfx_opacity_push(a); text_draw(nm, app_rtl() ? fx - fd / 2 - 10 : fx + fd / 2 + 10, fy - text_line_height(28) / 2.0f, 28, 700, WHITE_A(255), 0, 0, app_rtl() ? ALIGN_RIGHT : ALIGN_LEFT); gfx_opacity_pop(); } /* (the name, as the glass opens) */
     if (bar && alpha > 0.5f && revpanel_page_k() < 0.3f) hit_add_nav(fpx, fy - fph / 2, fpw, fph, face_focus, face_act, NAV_FACE, 0); } /* (the whole glass is the button) */
+  /* (#146: optional secondary timezone clock beside the main clock pill) */
+  { const char *tz = store_get("secondClock", "off");
+    if (tz && *tz && strcmp(tz, "off")) {
+      int offMin = 0; const char *lbl = "UTC";
+      if (!strcmp(tz, "UTC")) { offMin = 0; lbl = "UTC"; }
+      else if (tz[0] == 'U' && tz[1] == 'T' && tz[2] == 'C' && (tz[3] == '+' || tz[3] == '-')) {
+        int sgn = tz[3] == '-' ? -1 : 1, hh = 0, mm = 0; sscanf(tz + 4, "%d:%d", &hh, &mm);
+        offMin = sgn * (hh * 60 + mm); lbl = tz;
+      }
+      time_t nowt = time(NULL) + (time_t)offMin * 60; struct tm ut; gmtime_r(&nowt, &ut);
+      char hm[16], full[40]; app_fmt_hm(ut.tm_hour, ut.tm_min, hm, sizeof hm);
+      snprintf(full, sizeof full, "%s  %s", lbl, hm);
+      float sw = text_width(full, 22, 600, -0.3f) + 28, sh = 42.0f;
+      float sx = app_rtl() ? fpx + fpw + 12 : fpx - sw - 12, sy = fpy + (fph - sh) / 2;
+      gfx_rrect(sx, sy, sw, sh, sh / 2, RGBA(14, 14, 22, 145));
+      gfx_ring(sx, sy, sw, sh, sh / 2, 1.0f, WHITE_A(36));
+      text_draw(full, sx + sw / 2, sy + (sh - text_line_height(22)) / 2, 22, 600, WHITE_A(210), -0.3f, 0, ALIGN_CENTER);
+    } }
   if (nd) gfx_offset_pop();
   if (alpha < 1) gfx_opacity_pop();
 }
@@ -612,26 +631,39 @@ void topnav_draw(void) {
       static Tween mk[3]; /* (only while the focus is out of the bar: moving to Search or Settings, nothing is left lit on the tabs) */
       for (int i = NAV_DISC; i <= NAV_LIB; i++) { tween_to(&mk[i - NAV_DISC], chipCur(i) && !topNav.active ? 1 : 0, 0.2f, EASE_CSS_EASE); tween_tick(&mk[i - NAV_DISC], DT); }
       for (int i = NAV_DISC; i <= NAV_LIB; i++) { float a = mk[i - NAV_DISC].v * (1 - (topnav_editk > 1 ? 1 : topnav_editk)); if (a > 0.01f) { gfx_opacity_push(a); gfx_rrect(topNav.chipX[i], 50 - 30, topNav.chipW[i], 60, 30, WHITE_A(20)); gfx_ring(topNav.chipX[i], 50 - 30, topNav.chipW[i], 60, 30, 1, WHITE_A(46)); gfx_opacity_pop(); } } }
-    /* the focus: liquid accent glass that stretches as it glides and settles back round (its speed, smoothed) */
-    float pa = topNav.pill.v * (1 - (topnav_editk > 1 ? 1 : topnav_editk < 0 ? 0 : topnav_editk)); if (pa > 0.001f) { /* (Edit Home: never a focus on its capsule) */ static float lastX, sv, dir; float x = topNav.px.v, w = topNav.pw.v, h = 62, r = 31; float x0 = lastX; lglass_stretch(&sv, &lastX, x, DT); if (fabsf(x - x0) > 0.01f) dir = x > x0 ? 1 : -1; /* 0..1, and which way */
-      float sw = w * (1 + 0.22f * sv), sh = h * (1 - 0.10f * sv), px = x + w / 2 - sw / 2, py = 50 - sh / 2;
+    /* the focus: Liquid Glass v3.4 magnifying lens pill with out-of-phase HOVER_X/HOVER_Y droplet wobble */
+    float pa = topNav.pill.v * (1 - (topnav_editk > 1 ? 1 : topnav_editk < 0 ? 0 : topnav_editk));
+    float lensCx = topNav.px.v + topNav.pw.v * 0.5f, lensHw = topNav.pw.v * 0.5f;
+    if (pa > 0.001f) { /* (Edit Home: never a focus on its capsule) */ static float lastX, sv, dir; static LgSpring sX = { 1, 0 }, sY = { 1, 0 };
+      float x = topNav.px.v, w = topNav.pw.v, h = 62, r = 31; float x0 = lastX; lglass_stretch(&sv, &lastX, x, DT); if (fabsf(x - x0) > 0.01f) dir = x > x0 ? 1 : -1; /* 0..1, and which way */
+      lg_spring_step(&sX, 1.0f + 0.04f * pa + 0.24f * sv, LG_HOVER_XW, LG_HOVER_XZ, DT);
+      lg_spring_step(&sY, 1.0f + 0.06f * pa - 0.06f * sv, LG_HOVER_YW, LG_HOVER_YZ, DT);
+      float sw = w * sX.x, sh = h * sY.x, px = x + w / 2 - sw / 2, py = 50 - sh / 2;
+      lensCx = px + sw * 0.5f; lensHw = sw * 0.5f;
       gfx_opacity_push(pa); gfx_offset_push(nx, ny);
-      { float u0, v0, u1, v1; GLuint t = lg_tex(px, py, sw, sh, &u0, &v0, &u1, &v1); if (t) { float lag = (-dir * sv * 7.0f + 1.2f * sinf((float)NOW * 0.9f)) / SB_W, wob = 0.8f * sinf((float)NOW * 0.7f + 1) / LG_H; /* the picture in it lags a few units the way it moves, a tiny wobble at rest */
-        gfx_liquid(t, px, py, sw, sh, sh / 2, fminf(sh * 0.6f, 36) * (1 + 0.25f * sv), 1, u0 + lag, v0 - wob, u1 + lag, v1 - wob); } } /* (a stronger lens: it is the drop of glass that moves, stronger still while it moves) */
-      gfx_rrect_v(px, py, sw, sh, sh / 2, col_alpha(ACC2 | 0xff000000u, 0.46f), col_alpha(ACC | 0xff000000u, 0.36f));
-      gfx_rrect_v(px, py, sw, sh, sh / 2, WHITE_A(40), WHITE_A(0)); gfx_clip_push(px, py, sw, sh); gfx_alpha_tex(gfx_radial_tex(), px + sw * 0.15f, py - sh * 0.6f, sw * 0.7f, sh, WHITE_A(55)); gfx_clip_pop();
-      gfx_rrect_h(px, py, sw, sh, sh / 2, WHITE_A(34), WHITE_A(0)); /* the sheen crossing it corner to corner */
-      gfx_ring(px, py, sw, sh, sh / 2, 1.5f, col_alpha(col_mix(ACC2 | 0xff000000u, 0xffffffffu, 0.55f), 0.85f)); gfx_ring(px + 1.5f, py + 1.5f, sw - 3, sh - 3, sh / 2 - 1.5f, 1, WHITE_A(30)); (void)r; /* the thin glassy edge in the accent's light */
+      { float u0, v0, u1, v1; GLuint t = lg_tex(px, py, sw, sh, &u0, &v0, &u1, &v1); if (t) { float lag = (-dir * sv * 7.5f + 1.2f * sinf((float)NOW * 0.9f)) / SB_W, wob = 0.8f * sinf((float)NOW * 0.7f + 1) / LG_H; /* the picture in it lags a few units the way it moves, a tiny wobble at rest */
+        gfx_liquid(t, px, py, sw, sh, sh / 2, fminf(sh * 0.65f, 44) * (1 + 0.30f * sv), 1, u0 + lag, v0 - wob, u1 + lag, v1 - wob); } } /* (refraction: 44, stronger lens while gliding) */
+      gfx_rrect_v(px, py, sw, sh, sh / 2, col_alpha(ACC2 | 0xff000000u, 0.42f * (1 - 0.35f * sv)), col_alpha(ACC | 0xff000000u, 0.32f * (1 - 0.35f * sv)));
+      gfx_rrect_v(px, py, sw, sh, sh / 2, WHITE_A(44), WHITE_A(0)); gfx_clip_push(px, py, sw, sh); gfx_alpha_tex(gfx_radial_tex(), px + sw * 0.15f, py - sh * 0.6f, sw * 0.7f, sh, WHITE_A(62)); gfx_clip_pop();
+      gfx_rrect_v(px, py + sh * 0.65f, sw, sh * 0.35f, sh / 2, RGBA(255, 235, 219, 0), RGBA(255, 235, 219, (int)(26 + 24 * sv))); /* warm bottom caustic */
+      gfx_rrect_h(px, py, sw, sh, sh / 2, WHITE_A(36), WHITE_A(0)); /* the sheen crossing it corner to corner */
+      gfx_ring(px, py, sw, sh, sh / 2, 2.2f, RGBA(31, 153, 255, (int)(32 + 48 * sv))); /* cyan prism bevel bounce */
+      gfx_ring(px, py, sw, sh, sh / 2, 1.5f, col_alpha(col_mix(ACC2 | 0xff000000u, 0xffffffffu, 0.58f), 0.88f)); gfx_ring(px + 1.5f, py + 1.5f, sw - 3, sh - 3, sh / 2 - 1.5f, 1, WHITE_A(34)); (void)r; /* the thin glassy edge in the accent's light */
       gfx_offset_pop(); gfx_opacity_pop(); }
     for (int i = NAV_DISC; i <= NAV_LIB; i++) {
       int cur = chipCur(i), f = chipFocused(i); float x = topNav.chipX[i], w = topNav.chipW[i];
       int opening = i != NAV_HOME && opT < 0.999f; if (opening) { gfx_offset_push((1 - opT) * (hc - (x + w / 2)), 0); gfx_opacity_push(opT); } /* (from under Home) */
       float ek0 = topnav_editk < 0 ? 0 : topnav_editk > 1 ? 1 : topnav_editk; if (ek0 > 0.001f) { gfx_offset_push(0, -12 * ek0); gfx_opacity_push(1 - ek0); } /* (Edit Home: the tabs' words make way) */
       if (f) gfx_offset_push(nx, ny);
+      /* GlassTabs magnifying lens: label scales gently when the sliding glass lens passes over it */
+      float lcov = pa > 0.01f ? clampf(1.0f - fabsf((x + w * 0.5f) - lensCx) / fmaxf(lensHw, 1.0f), 0.0f, 1.0f) * pa : 0.0f;
+      float mag = 1.0f + 0.065f * lcov * lcov;
+      if (mag > 1.001f) gfx_scale_push(mag, mag, x + w * 0.5f, 50.0f);
       { static Tween em[3]; Tween *e = &em[i - NAV_DISC]; tween_to(e, f || (cur && !topNav.active) ? 1 : 0, 0.22f, EASE_CSS_EASE); tween_tick(e, DT); /* bold while focused, or the page shown with the focus elsewhere: crossfaded both ways */
         float ty = 50 - text_line_height(32) / 2.0f, k = e->v;
         if (k < 0.999f) text_draw(chipLabel(i), x + w / 2, ty, 32, 400, WHITE_A((int)(184 * (1 - k))), 0, 0, ALIGN_CENTER);
         if (k > 0.001f) text_draw(chipLabel(i), x + w / 2, ty, 32, 700, WHITE_A((int)(255 * k)), 0, 0, ALIGN_CENTER); }
+      if (mag > 1.001f) gfx_scale_pop();
       if (f) gfx_offset_pop();
       if (ek0 > 0.001f) { gfx_opacity_pop(); gfx_offset_pop(); }
       if (opening) { gfx_opacity_pop(); gfx_offset_pop(); }
@@ -1003,21 +1035,31 @@ static void ptr_settle(double now) { if (!PTR.hasHv) return; const Hit *h = hit_
    for it: a hand resting on the remote moved the controls about) */
 static double ptrHushAt;
 static void ptr_hush(void) { PTR.on = 0; PTR.hasHv = 0; if (!PTR.tvHid || NOW - ptrHushAt > 1) { ptrHushAt = NOW; PTR.tvHid = 1; plat_pointer_visible(0); } }
-static void ptr_frame(void) { if (player_open()) { if (PTR.on) ptr_hush(); PTR.dirty = 0; return; } if (!PTR.on || !PTR.dirty) return; PTR.dirty = 0; double now = NOW;
+static int ptr_in_player(void) { return !strcmp(store_get("playerPtr", "false"), "true"); } /* (#95: optional pointer during playback, off by default) */
+static void ptr_frame(void) {
+  if (player_open()) {
+    if (!ptr_in_player()) { if (PTR.on) ptr_hush(); PTR.dirty = 0; return; }
+    if (PTR.on && PTR.dirty) { PTR.dirty = 0; extern void player_ptr(int type, float x, float y); player_ptr(0, PTR.x, PTR.y); }
+    return;
+  }
+  if (!PTR.on || !PTR.dirty) return; PTR.dirty = 0; double now = NOW;
   if (PTR.down) return; /* pressed: a hand's tremble must not move the press onto the next card */
   ptr_settle(now); const Hit *d = hit_at(PTR.x, PTR.y);
   if (topNav.active && !(d && d->nav)) ptr_nav_back();
   if (!d || !d->focus || (PTR.hasHv && hit_same(d, &PTR.hv))) return;
   if (PTR.movedAt && now - PTR.movedAt < PTR_SETTLE) { PTR.dirty = 1; return; } /* the page is still moving under the pointer */
   d->focus(d->a, d->b); ptr_keep(d); }
-void app_pointer_move(float x, float y) { if (x == PTR.x && y == PTR.y) return; PTR.x = x; PTR.y = y; if (player_open()) { ptr_hush(); return; } if (ptr_tremor(NOW)) { PTR.activeAt = NOW; return; } /* (a hand still moving keeps the TV's pointer up) */ ptr_show(); idle_touch_by("pointer moved"); PTR.dirty = 1; }
+void app_pointer_move(float x, float y) { if (x == PTR.x && y == PTR.y) return; PTR.x = x; PTR.y = y; if (player_open() && !ptr_in_player()) { ptr_hush(); return; } if (ptr_tremor(NOW)) { PTR.activeAt = NOW; return; } /* (a hand still moving keeps the TV's pointer up) */ ptr_show(); idle_touch_by("pointer moved"); PTR.dirty = 1; }
 void app_pointer_button(int down, float x, float y) {
   double now = NOW; PTR.x = x; PTR.y = y;
   if (saver_on()) return; /* the screensaver covers the page: nothing under it is pressed */
   if (down) { ptr_show(); idle_touch();
     if (PTR.okKeyAt && now - PTR.okKeyAt < PTR_DEDUPE) { PTR.eatUp = 1; return; } /* the OK key of this same press came first */
     PTR.clickAt = now;
-    if (player_open()) { ptr_hush(); PTR.down = 4; key_core(K_OK, 1, 0); return; } /* playing: a click is OK */
+    if (player_open()) {
+      if (ptr_in_player()) { extern void player_ptr(int type, float x, float y); PTR.down = 2; player_ptr(1, x, y); return; }
+      ptr_hush(); PTR.down = 4; key_core(K_OK, 1, 0); return; /* playing: a click is OK */
+    }
     const Hit *d = hit_at(x, y); if (!d) return;
     if (d->act) { PTR.down = 3; PTR.act = *d; return; }
     if (d->shield || !d->focus) return;
@@ -1032,7 +1074,7 @@ void app_pointer_button(int down, float x, float y) {
 }
 /* the wheel = the Up/Down arrows (Left/Right for a sideways wheel), one per notch; it leaves the pointer out */
 void app_pointer_wheel(float dx, float dy) { double now = NOW; if (saver_on()) return; if (now - PTR.wheelAt < PTR_WHEEL || (!dx && !dy)) return; PTR.wheelAt = now; PTR.activeAt = now; idle_touch(); /* (scrolling is use: the pointer stays up) */ int k = dy > 0 ? K_UP : dy < 0 ? K_DOWN : dx > 0 ? K_RIGHT : K_LEFT; key_core(app_mirror_key(k), 1, 0); key_core(k, 0, 0); }
-void app_pointer_system(int show) { if (!show) { ptr_hide(); return; } if (player_open()) { ptr_hush(); return; }
+void app_pointer_system(int show) { if (!show) { ptr_hide(); return; } if (player_open() && !ptr_in_player()) { ptr_hush(); return; }
   if (PTR.arrowHid) { if (NOW - PTR.arrowAt < PTR_ARROW_WIN) { PTR.tvHid = 1; plat_pointer_visible(0); } /* the TV's pointer woken by the tremble of an arrow press: put away again */
     else if (PTR.tvHid) { PTR.tvHid = 0; PTR.activeAt = NOW; plat_pointer_visible(1); } /* the hand took the remote: the TV's pointer back (hiding it again here locked it on a TV that sends no movement while it is hidden), the app's own waits for a real movement */
     return; }
@@ -1045,7 +1087,7 @@ void app_key(int k, int down, int repeat) {
   if (down && saver_on() && k != K_CURSOR_SHOW && k != K_CURSOR_HIDE) { char why[40]; snprintf(why, sizeof why, "a key (%d)", k); saver_stop_for(why); idle_touch(); if (k == K_OK) PTR.eatOk = 1; return; } /* the key that wakes the screensaver does nothing else */
   /* OK over a film with the pointer out is the pointer's click, where it points (the TV's norm): on a control it pressed
      play/pause instead, the key going to the film and not to what was under the pointer */
-  if (k == K_OK && PTR.okPtr) { /* (the pages already follow the pointer with their focus) */
+  if (k == K_OK && ((player_open() && ptr_in_player() && PTR.on) || PTR.okPtr)) { /* (#95: OK with pointer out clicks where it points) */
     if (down && !repeat) { PTR.okKeyAt = 0; app_pointer_button(1, PTR.x, PTR.y); PTR.okKeyAt = NOW; PTR.okPtr = 1; }
     else if (!down) { PTR.okPtr = 0; app_pointer_button(0, PTR.x, PTR.y); }
     return; } /* (the repeats of a held OK: the press is held as the pointer's own) */
@@ -1123,7 +1165,7 @@ void app_refresh_boards(void) { extern void board_invalidate(void); extern void 
 void app_init(void) {
   vig_tex(0); vig_tex(1); /* both shadings made at start: the first title page would make its own mid-zoom */
   topNav.want = -1; NOW = SDL_GetTicks() / 1000.0; lastIn = NOW; lastNav = NOW; bgMode = 0; tween_set(&toastA, 0);
-  accent_apply(); accent_tick(0); sync_init(); btr_init(); castlink_start(); whos_init();
+  accent_apply(); accent_tick(0); sync_init(); setsync_init(0); btr_init(); castlink_start(); whos_init();
   if (app_launch_cast) btr_cast_hold(20); /* opened by a phone to play something: no trailer before its play */ appUp = 1;
 }
 static void amb_bake(void);
@@ -1140,7 +1182,9 @@ void app_tick_behind(float dt) {
    when that is on, else the title page); a title not in Continue Watching (or another episode of it): its page. Only
    once Home is there with nothing over it, after the start's Who's watching, so it plays as the person chosen */
 static void launch_link_tick(void) {
-  if (!launchLink[0] || !app_splash_done || SCR != SCR_HOME || app_overlay || player_open() || !whos_start_done() || whos_is_open() || welcome_is_open()) return;
+  if (!launchLink[0] || !app_splash_done || !whos_start_done() || whos_is_open() || welcome_is_open()) return;
+  if (player_open()) { player_close(); return; } /* (#168: relaunch while playing closes player cleanly and opens the target next frame) */
+  if (app_overlay) app_overlay_close();
   char t[400]; snprintf(t, sizeof t, "%s", launchLink + 18); launchLink[0] = 0; char *id = strchr(t, '/'); if (!id) return; *id++ = 0; char *vid = strchr(id, '/'); if (vid) *vid++ = 0; if (!*t || !*id) return;
   ItemList cw; memset(&cw, 0, sizeof cw); int n = lib_cw_items(&cw), done = 0;
   for (int i = 0; i < n && !done; i++) { const Item *it = &cw.items[i]; if (strcmp(it->id, id) || (vid && *vid && strcmp(it->videoId, vid))) continue;
@@ -1158,7 +1202,7 @@ void app_tick(float dt) {
   if (okHold.down && !okHold.menu && (NOW - okHold.at) * 1000 >= HOLD_MS) { okHold.menu = 1; menuGuard = 1; orbs_pulse(ORB_HOLD, 1); if (!okHold.ov && home_title(&okHold.item)) home_hold_page(&okHold.item); else if (app_card_menu_hook) app_card_menu_hook(&okHold.item); } /* (Play from Home: held, the title's page) */
   timer_tick(&xin, dt); timer_tick(&xmvT, dt); timer_tick(&xoutT, dt);
   saver_tick(dt);
-  accent_tick(dt); tint_tick(); toast_tick(dt); clock_tick(); if (SCR == SCR_LOGIN || splash_signed_in()) login_glow_bake(); /* (the sign-in's glass: the glows under it) */ amb_bake(); topnav_tick(dt); bg_tick(dt); lg_tick(); sync_tick(); scrobble_tick(); tw_tick(); live_tick(); update_tick(dt); best_tick();
+  accent_tick(dt); tint_tick(); toast_tick(dt); clock_tick(); if (SCR == SCR_LOGIN || splash_signed_in()) login_glow_bake(); /* (the sign-in's glass: the glows under it) */ amb_bake(); topnav_tick(dt); bg_tick(dt); lg_tick(); sync_tick(); setsync_tick(); scrobble_tick(); tw_tick(); live_tick(); update_tick(dt); best_tick();
   curKey = 0; /* (a page switch later in the frame is not a key's) */
   { extern void taste_tick(int); taste_tick(player_open()); } /* (Taste: a build when due, its answers taken) */
   btr_tick(dt); lpk_tick(dt); { extern void profiles_tick(void), profcarry_tick(void), face_tick(float); profiles_tick(); profcarry_tick(); face_tick(dt); } whos_tick(); welcome_tick(); { extern void supportcard_tick(void), crashcard_tick(void); supportcard_tick(); crashcard_tick(); } lift_tick(dt); if (!whos_covers()) tabs_warm_tick(); /* (the other tabs made once the profiles page has gone: its first seconds stuttered under them) */
@@ -1193,15 +1237,16 @@ void app_ambient_guide(int mode) { ambGuide = mode; }
 /* the phone's words landed: the glows surge in towards the middle and spring back */
 void app_glow_kick(void) { orbs_pulse(ORB_PHONE, 1); }
 static void ambient_draw(void) {
+  const char *ag = store_get("ambientGlow", "subtle");
+  if (!strcmp(ag, "off") && !ambGuide) return; /* (#12: respect ambientGlow = off on Settings/Search UI screens too) */
   int srch = SCR == SCR_SEARCH && !ambGuide, want = SCR == SCR_SET || srch || ambGuide == 1; Orbs *o = orbs_app();
   if (want && !ambIn) { ambIn = 1; if (ambA.v < 0.02f) orbs_place(o, srch, 4); } /* arriving: out of the middle, wide, to their corners */
   if (!want) ambIn = 0;
   tween_to(&ambA, want ? 1 : 0, want ? 0.45f : 0.42f, EASE_CSS_EASE); tween_tick(&ambA, DT);
   if (ambA.v <= 0.001f) return;
-  /* coming in or going: quick and plain to see; between the two pages: a slow glide; going, they rush in towards the
-     middle and spread as they fade, melting into the next page's colours */
   orbs_step(o, (float)DT, srch, want ? 1 : 5, want ? (ambA.v < 0.98f ? 7.5f : 2.6f) : 8.0f);
-  orbs_draw(o, ambA.v);
+  float mul = !strcmp(ag, "vivid") ? 1.2f : 1.0f;
+  orbs_draw(o, clampf(ambA.v * mul, 0, 1));
 }
 /* the glows, small, for the glass over the pages that have them (Settings, Search, the guide): made in the tick, they move */
 static GfxTarget ambT; static int ambTOk = -1, ambTFresh;

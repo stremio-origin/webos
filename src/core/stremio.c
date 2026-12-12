@@ -14,6 +14,7 @@
 #include "core/json.h"
 #include "core/i18n.h"
 #include "core/addons.h"
+#include "core/tmdb.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -155,18 +156,19 @@ static void def_set(CatalogDef *d, const char *title, const char *type, const ch
 /* every installed catalog a board can show, in addon order (as the official board): one asked with nothing chosen,
    or with the first option of each required property (Cinemeta's "year" with this year); never one that needs a
    search or a list of ids. from: how many to pass over first */
+static int adult_skip(const cJSON *ad, const cJSON *cat);
 static int board_defs(CatalogDef *out, int max, int from) {
   int n = 0, seen = 0; cJSON *a = sb_addons(); const cJSON *ad; if (!a) return 0; int ai = 0;
-  cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad)) { ai++; continue; } const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); int ci = 0;
-    if (cats) cJSON_ArrayForEach(cat, cats) {
-      const char *ctype = js_str(cat, "type", NULL), *cid = js_str(cat, "id", NULL); char ex[200];
-      if (ctype && cid && *ctype && *cid && addon_cat_default_extra(cat, ex, sizeof ex) == 0 && seen++ >= from && n < max) {
+  cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad) || adult_skip(ad, NULL)) { ai++; continue; } const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); int ci = 0;
+    if (cats) cJSON_ArrayForEach(cat, cats) { if (adult_skip(ad, cat)) { ci++; continue; }
+      const char *ctype = js_str(cat, "type", NULL), *cid = js_str(cat, "id", NULL);
+      if (ctype && cid && *ctype && *cid && js_bool(cat, "showInHome", 1) && addon_cat_accepts(cat, NULL, 0) && seen++ >= from && n < max) {
         CatalogDef *d = &out[n++]; const char *nm = js_str(cat, "name", ""); char title[96], key[48], path[SB_ADDON_REQ], te[96], ie[300];
         snprintf(title, sizeof title, "%s%s%s", nm, *nm ? " · " : "", type_label(ctype)); { const char *aid = js_str(js_obj(ad, "manifest"), "id", NULL); unsigned long long h = 1469598103934665603ull; const char *parts[3] = { aid ? aid : base, ctype, cid }; /* (stable: an addon installed or removed elsewhere in the list changes no other catalog's key) */
           for (int q = 0; q < 3; q++) { for (const char *c = parts[q]; *c; c++) h = (h ^ (unsigned char)*c) * 1099511628211ull; h = (h ^ 0x1f) * 1099511628211ull; }
           snprintf(key, sizeof key, "h%016llx", h); }
         addon_urlenc(ctype, te, sizeof te); addon_urlenc(cid, ie, sizeof ie); snprintf(path, sizeof path, "%s/catalog/%s/%s", base, te, ie);
-        def_set(d, title, ctype, path, ex, addon_cat_extra(cat, "skip", NULL, NULL, NULL), key); def_q(d, aq); snprintf(d->okey, sizeof d->okey, "a%d_%d", ai, ci); }
+        def_set(d, title, ctype, path, NULL, addon_cat_extra(cat, "skip", NULL, NULL, NULL), key); def_q(d, aq); snprintf(d->okey, sizeof d->okey, "a%d_%d", ai, ci); }
       ci++; }
     ai++; }
   return n;
@@ -190,8 +192,8 @@ static int disc_cat_ok(const cJSON *cat, char *ex, size_t cap) { const char *t =
   return t && id && *t && *id && strcmp(t, "tv") && strcmp(t, "channel") && addon_cat_default_extra(cat, ex, cap) == 0; }
 int sb_disc_types(char (*out)[16], int max) {
   int n = 0; cJSON *a = sb_addons(); const cJSON *ad; static const char *const first[] = { "movie", "series" };
-  for (int f = 0; f < 3; f++) { if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad)) continue; const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat;
-      if (cats) cJSON_ArrayForEach(cat, cats) { char ex[200]; if (!disc_cat_ok(cat, ex, sizeof ex)) continue; const char *t = js_str(cat, "type", "");
+  for (int f = 0; f < 3; f++) { if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad) || adult_skip(ad, NULL)) continue; const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat;
+      if (cats) cJSON_ArrayForEach(cat, cats) { if (adult_skip(ad, cat)) continue; char ex[200]; if (!disc_cat_ok(cat, ex, sizeof ex)) continue; const char *t = js_str(cat, "type", "");
         if (f < 2 ? strcmp(t, first[f]) : (!strcmp(t, "movie") || !strcmp(t, "series"))) continue; /* (films, then series, then the rest as met) */
         int dup = 0; for (int i = 0; i < n && !dup; i++) dup = !strcmp(out[i], t); if (!dup && n < max) copy_str(out[n++], 16, t); } } }
   if (!n && max >= 2) { copy_str(out[0], 16, "movie"); copy_str(out[1], 16, "series"); n = 2; }
@@ -199,8 +201,8 @@ int sb_disc_types(char (*out)[16], int max) {
 }
 int sb_disc_cats(const char *type, CatalogDef *out, char (*addon)[64], int max) {
   int n = 0, ai = 0; cJSON *a = sb_addons(); const cJSON *ad;
-  if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad)) { ai++; continue; } const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); int ci = 0;
-    if (cats) cJSON_ArrayForEach(cat, cats) { char ex[200];
+  if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad) || adult_skip(ad, NULL)) { ai++; continue; } const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); int ci = 0;
+    if (cats) cJSON_ArrayForEach(cat, cats) { if (adult_skip(ad, cat)) { ci++; continue; } char ex[200];
       if (n < max && disc_cat_ok(cat, ex, sizeof ex) && !strcmp(js_str(cat, "type", ""), type)) {
         char key[48], path[SB_ADDON_REQ], te[96], ie[300]; const char *nm = js_str(cat, "name", ""), *cid = js_str(cat, "id", "");
         snprintf(key, sizeof key, "dc%d_%d", ai, ci); addon_urlenc(type, te, sizeof te); addon_urlenc(cid, ie, sizeof ie); snprintf(path, sizeof path, "%s/catalog/%s/%s", base, te, ie);
@@ -243,6 +245,17 @@ int sb_disc_defs(CatalogDef *out, int max) {
 }
 /* Discover's filters: a type ("" films and series, "movie", "series") and a genre ("" any). With a genre: every
    installed catalog of that type that offers it and can be asked with it alone, asked with it (Cinemeta's when none) */
+static int adult_skip(const cJSON *ad, const cJSON *cat) { /* (#137: hide ONLY explicitly adult-flagged addons/catalogs when hideAdult is enabled or on a Kids profile — never block non-adult addons!) */
+  if (!profiles_kids_active() && !strcmp(store_get("hideAdult", "true"), "false")) return 0;
+  if (cat) {
+    const cJSON *cbh = js_obj(cat, "behaviorHints");
+    const cJSON *ca = cbh ? cJSON_GetObjectItemCaseSensitive(cbh, "adult") : NULL;
+    if (cJSON_IsBool(ca)) return cJSON_IsTrue(ca) ? 1 : 0; /* explicit per-catalog flag wins over addon manifest */
+  }
+  const cJSON *m = ad ? js_obj(ad, "manifest") : NULL;
+  if (m && js_bool(js_obj(m, "behaviorHints"), "adult", 0)) return 1;
+  return 0;
+}
 static int type_ok(const char *t, const char *want) { return *want ? !strcmp(t, want) : (!strcmp(t, "movie") || !strcmp(t, "series")); }
 static int has_opt(const cJSON *opts, const char *v) { const cJSON *o; cJSON_ArrayForEach(o, opts) if (cJSON_IsString(o) && !strcmp(o->valuestring, v)) return 1; return 0; }
 int sb_disc_defs_f(CatalogDef *out, int max, const char *type, const char *genre) {
@@ -250,8 +263,8 @@ int sb_disc_defs_f(CatalogDef *out, int max, const char *type, const char *genre
   int n = 0;
   if (!*genre) { static CatalogDef all[128]; int m = sb_disc_defs(all, 128); for (int i = 0; i < m && n < max; i++) if (type_ok(all[i].type, type)) out[n++] = all[i]; return n; }
   static const char *const G[] = { "genre" }; cJSON *a = sb_addons(); const cJSON *ad; int ai = 0;
-  if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad)) { ai++; continue; } const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); int ci = 0;
-    if (cats) cJSON_ArrayForEach(cat, cats) { const char *ct = js_str(cat, "type", ""), *cid = js_str(cat, "id", ""); const cJSON *opts = NULL;
+  if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad) || adult_skip(ad, NULL)) { ai++; continue; } const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); int ci = 0;
+    if (cats) cJSON_ArrayForEach(cat, cats) { if (adult_skip(NULL, cat)) { ci++; continue; } const char *ct = js_str(cat, "type", ""), *cid = js_str(cat, "id", ""); const cJSON *opts = NULL;
       if (n < max && *cid && type_ok(ct, type) && addon_cat_extra(cat, "genre", NULL, &opts, NULL) && opts && has_opt(opts, genre) && addon_cat_accepts(cat, G, 1)) {
         char ex[200] = "", title[96], key[48], path[SB_ADDON_REQ], te[96], ie[300]; const char *nm = js_str(cat, "name", ""); addon_extra_add(ex, sizeof ex, "genre", genre);
         snprintf(title, sizeof title, "%s%s%s", nm, *nm ? " · " : "", type_label(ct)); snprintf(key, sizeof key, "f%d_%d", ai, ci);
@@ -266,8 +279,8 @@ int sb_disc_defs_f(CatalogDef *out, int max, const char *type, const char *genre
 /* the genres the installed catalogs of that type offer (each once, in the order met); a short list when none says */
 int sb_disc_genres(char (*out)[48], int max, const char *type) {
   int n = 0; static const char *const G[] = { "genre" }; cJSON *a = sb_addons(); const cJSON *ad;
-  if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad)) continue; const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat;
-    if (cats) cJSON_ArrayForEach(cat, cats) { const cJSON *opts = NULL, *o; if (!type_ok(js_str(cat, "type", ""), type) || !addon_cat_extra(cat, "genre", NULL, &opts, NULL) || !opts || !addon_cat_accepts(cat, G, 1)) continue;
+  if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad) || adult_skip(ad, NULL)) continue; const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat;
+    if (cats) cJSON_ArrayForEach(cat, cats) { if (adult_skip(NULL, cat)) continue; const cJSON *opts = NULL, *o; if (!type_ok(js_str(cat, "type", ""), type) || !addon_cat_extra(cat, "genre", NULL, &opts, NULL) || !opts || !addon_cat_accepts(cat, G, 1)) continue;
       cJSON_ArrayForEach(o, opts) { if (!cJSON_IsString(o) || !o->valuestring[0] || n >= max) continue; int dup = 0; for (int i = 0; i < n && !dup; i++) dup = !strcasecmp(out[i], o->valuestring); if (!dup) snprintf(out[n++], 48, "%s", o->valuestring); } } }
   if (!n) { static const char *const D[] = { "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy", "History", "Horror", "Mystery", "Romance", "Sci-Fi", "Thriller", "War", "Western" };
     for (int i = 0; i < (int)(sizeof D / sizeof *D) && n < max; i++) snprintf(out[n++], 48, "%s", D[i]); }
@@ -324,8 +337,8 @@ static void on_cat_job(int st, const unsigned char *b, size_t n, void *ud);
 static int cat_kept_fresh(const char *key, const cJSON *j, const char *type) {
   static const char *const LIVE[] = { "events", "event", "sport", "sports", "live" }; /* (TV channels: their own once-a-launch recheck, live.c) */
   for (unsigned i = 0; i < sizeof LIVE / sizeof *LIVE; i++) if (type && !strcmp(type, LIVE[i])) return 0;
-  AddonCache h; addon_cache_hints(j, &h); char cp[1200]; if (h.maxAge == 0) return 0;
-  return cache_file(key, h.maxAge > 0 && h.maxAge < 3600 ? h.maxAge : 43200, cp, sizeof cp); }
+  AddonCache h; addon_cache_hints(j, &h); char cp[1200]; if (h.maxAge <= 0) return 0; /* (#94: no cacheMaxAge or 0: never hold a stale copy for 12 h) */
+  return cache_file(key, h.maxAge < 3600 ? h.maxAge : 43200, cp, sizeof cp); }
 /* #116: a kept copy from before the shape was kept, the addon's list now has it: written again and shown once */
 static int shape_new(const char *kept, const char *txt) { return kept && txt && strstr(txt, "\"posterShape\":\"") && !strstr(kept, "\"posterShape\":\""); }
 static void *cat_job_run(void *a) { plat_thread_background(5); CatJob *k = a; cat_work(k); net_file("", on_cat_job, k); return NULL; } /* (net_file of nothing: answered on the drawing thread next frame) */
@@ -344,11 +357,14 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
     char *txt = cJSON_PrintUnformatted(slim); cJSON_Delete(slim);
     int same = r->cachedJson && !strcmp(r->cachedJson, txt);
     int fresh = r->cachedJson && cat_kept_fresh(r->key, j, r->type) && !shape_new(r->cachedJson, txt);
-    if (!fresh) cache_write(r->key, (unsigned char *)txt, strlen(txt));
+    if (!same) cache_write(r->key, (unsigned char *)txt, strlen(txt)); /* (#94: always keep the fresh answer on disk for next launch) */
     { AddonCache h; addon_cache_hints(j, &h); char hk[620], v[24]; snprintf(hk, sizeof hk, "cah:%s", r->url); int k = snprintf(v, sizeof v, "%ld", h.maxAge > 0 ? h.maxAge : 0); cache_write(hk, (unsigned char *)v, (size_t)k); } /* how long the addon says it holds */
     Uint32 tq2 = SDL_GetTicks(); if (!same && !fresh) r->cb(l, 0, r->ud); else itemlist_free(l);
     if (getenv("SB_SLOWLOG")) fprintf(stderr, "[cat] %d metas, %d kept: list %u ms, slim %u ms, page %u ms (%s)\n", cJSON_GetArraySize(metas), r->n, tq1 - tq0, tq2 - tq1, SDL_GetTicks() - tq2, same ? "same" : fresh ? "fresh copy shown" : "new");
     free(txt);
+  } else if (st >= 200 && st < 300 && j) { /* (#94: valid 2xx JSON with empty/missing metas clears a stale cached copy, e.g. Live Now) */
+    if (r->cachedJson) cache_write(r->key, (const unsigned char *)"[]", 2);
+    ItemList *l = calloc(1, sizeof *l); l->items = calloc(1, sizeof(Item)); l->total = 0; r->cb(l, 0, r->ud);
   } else if (!r->cachedJson) { if (!metas) { char h[96] = ""; const char *p = strstr(r->url, "://"); if (p) { p += 3; size_t k = strcspn(p, "/:?"); if (k > 90) k = 90; memcpy(h, p, k); h[k] = 0; } fprintf(stderr, "[catalog] %s answered %d with no list\n", h, st); } /* (the host only: an address carries an addon's private settings) */
     ItemList *l = calloc(1, sizeof *l); l->items = calloc(1, sizeof(Item)); l->total = metas ? 0 : -1; r->cb(l, 0, r->ud); } /* no answer at all: -1 */
   net_json_free(j); free(r->cachedJson); free(r);
@@ -428,8 +444,8 @@ void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, 
 /* every catalog that takes a search (and needs nothing else), in addon order */
 int sb_search_defs(const char *q, CatalogDef *out, int max) {
   int n = 0; cJSON *a = sb_addons(); const cJSON *ad; static const char *const SN[1] = { "search" }; /* (no list at all, signed out: the fallback below) */
-  if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad)) continue; const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq);
-    if (cats) cJSON_ArrayForEach(cat, cats) { const char *ctype = js_str(cat, "type", NULL), *cid = js_str(cat, "id", NULL);
+  if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad) || adult_skip(ad, NULL)) continue; const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq);
+    if (cats) cJSON_ArrayForEach(cat, cats) { if (adult_skip(NULL, cat)) continue; const char *ctype = js_str(cat, "type", NULL), *cid = js_str(cat, "id", NULL);
       if (!ctype || !cid || !addon_cat_accepts(cat, SN, 1) || n >= max) continue;
       char path[SB_ADDON_REQ], te[96], ie[300], ex[300] = ""; addon_urlenc(ctype, te, sizeof te); addon_urlenc(cid, ie, sizeof ie); snprintf(path, sizeof path, "%s/catalog/%s/%s", base, te, ie);
       addon_extra_add(ex, sizeof ex, "search", q); def_set(&out[n], js_str(cat, "name", ""), ctype, path, ex, 0, ""); def_q(&out[n], aq); n++; } }
@@ -442,6 +458,7 @@ int sb_search_defs(const char *q, CatalogDef *out, int max) {
 
 /* ---- pictures ------------------------------------------------------------------------------ */
 const char *sb_poster_of(const Item *it, char *buf, size_t cap) { if (getenv("SB_POSTER_FAIL")) { snprintf(buf, cap, "https://invalid.invalid/poster/%s.jpg", it->id); return buf; } /* (development: every poster fails, to see the stand-ins) */
+  if (!strcmp(store_get("metaSource", "auto"), "tmdb") && tmdb_wanted(it->id)) { const TmdbLoc *L = tmdb_loc(it->type, it->id, 1); if (L && L->poster && L->poster[0]) { copy_str(buf, cap, L->poster); return buf; } } /* (prioritize local TMDB poster without needing a metadata addon) */
   if (it->poster[0]) { copy_str(buf, cap, it->poster);
     if (find_in(buf, "images.metahub.space/poster/")) { replace_in(buf, cap, "/poster/small/", "/poster/medium/"); replace_in(buf, cap, "/poster/large/", "/poster/medium/"); /* small is WebP; medium is JPEG */ }
     else if (find_in(buf, "image.tmdb.org/t/p/")) { const char *k[] = { "/t/p/w500/", "/t/p/w780/", "/t/p/w1280/", "/t/p/original/" }; for (int i = 0; i < 4; i++) replace_in(buf, cap, k[i], "/t/p/w342/"); }
@@ -507,7 +524,7 @@ typedef struct { char type[16], id[SB_ID], key[SB_ID + 32]; void (*cb)(cJSON *, 
 static MetaReq *metaWatch[16]; /* the ones whose addon request is out: sb_meta_tick looks at how long */
 static void watch_set(MetaReq *r, int on) { int f = -1; for (int i = 0; i < 16; i++) { if (metaWatch[i] == r) { if (!on) metaWatch[i] = NULL; return; } if (!metaWatch[i] && f < 0) f = i; } if (on && f >= 0) metaWatch[f] = r; }
 static int meta_imdb_ok(const char *id) { size_t n = strlen(id); if (n < 3 || n > 20 || id[0] != 't' || id[1] != 't') return 0; for (size_t i = 2; i < n; i++) if (id[i] < '0' || id[i] > '9') return 0; return 1; }
-static int meta_can_rescue(const MetaReq *r) { return !r->rescued && !r->won && !r->fresh && !r->askedCine && r->hasCine && (!strcmp(r->type, "movie") || !strcmp(r->type, "series")) && meta_imdb_ok(r->id); }
+static int meta_can_rescue(const MetaReq *r) { if (!strcmp(store_get("metaSource", "auto"), "addon")) return 0; /* (prioritize installed addon e.g. AIOMetadata: don't let Cinemeta preempt it) */ return !r->rescued && !r->won && !r->fresh && !r->askedCine && r->hasCine && (!strcmp(r->type, "movie") || !strcmp(r->type, "series")) && meta_imdb_ok(r->id); }
 static void meta_publish(MetaReq *r, cJSON *m, const unsigned char *b, size_t n) { /* b: an addon's answer as it came, kept on disk */
   r->won = 1; watch_set(r, 0);
   if (b) { char ck[SB_ID + 48]; meta_ck(ck, sizeof ck, r->key); cache_write(ck, b, n); } /* ({"meta":...}: printing a series' tree again took a frame) */
@@ -580,8 +597,13 @@ static void on_meta_disk(int st, const unsigned char *b, size_t n, void *ud) {
 void sb_meta(const char *type, const char *id, void (*cb)(cJSON *, void *), void *ud) {
   cJSON *m = sb_meta_cached(type, id); if (m) { cb(m, ud); return; }
   MetaReq *r = calloc(1, sizeof *r); copy_str(r->type, sizeof r->type, type); copy_str(r->id, sizeof r->id, id); snprintf(r->key, sizeof r->key, "%s_%s", type, id); r->cb = cb; r->ud = ud; r->refs = 1;
-  cJSON *a = sb_addons(); const cJSON *ad; int cine = 0;
-  if (a) cJSON_ArrayForEach(ad, a) { if (r->nb >= META_BASES || !addon_serves(ad, "meta", type, id)) continue; addon_base(ad, r->bases[r->nb], SB_ADDON_BASE); addon_query(ad, r->qs[r->nb], SB_ADDON_Q); if (!strcmp(r->bases[r->nb], CINEMETA)) cine = 1; r->nb++; }
+  cJSON *a = sb_addons(); const cJSON *ad; int cine = 0, addonFirst = !strcmp(store_get("metaSource", "auto"), "addon");
+  if (a) {
+    for (int pass = 0; pass < (addonFirst ? 2 : 1); pass++) cJSON_ArrayForEach(ad, a) {
+      if (r->nb >= META_BASES || !addon_serves(ad, "meta", type, id)) continue;
+      char base[SB_ADDON_BASE]; addon_base(ad, base, sizeof base); int isC = !strcmp(base, CINEMETA);
+      if (addonFirst && ((pass == 0 && isC) || (pass == 1 && !isC))) continue; /* (addon priority: custom meta addons e.g. AIOMetadata before Cinemeta) */
+      copy_str(r->bases[r->nb], SB_ADDON_BASE, base); addon_query(ad, r->qs[r->nb], SB_ADDON_Q); if (isC) cine = 1; r->nb++; } }
   if (sb_is_imdb(id) && !cine && r->nb < META_BASES && (!strcmp(type, "movie") || !strcmp(type, "series"))) copy_str(r->bases[r->nb++], SB_ADDON_BASE, CINEMETA);
   for (int i = 0; i < r->nb; i++) if (!strcmp(r->bases[i], CINEMETA)) r->hasCine = 1; /* (a rescue only asks Cinemeta sooner, never in addition) */
   /* a disk copy under 12 h old shows first (read and parsed on the file thread: a series' copy is a tree of hundreds of
@@ -633,7 +655,13 @@ cJSON *lib_new_item(const Item *it) {
 }
 void lib_toggle(const Item *it) {
   cJSON *l = lib_get(it->id); const cJSON *rm = cJSON_GetObjectItemCaseSensitive(l, "removed");
-  if (l && cJSON_IsFalse(rm)) { set_bool(l, "removed", 1); lib_save(l); return; } /* removing leaves temp as it was */
+  if (l && cJSON_IsFalse(rm)) {
+    const cJSON *st = js_obj(l, "state");
+    double to = js_num(st, "timeOffset", 0), d = js_num(st, "duration", 0);
+    set_bool(l, "removed", 1);
+    if (to > 0 && !(d > 0 && to > d * 0.96)) set_bool(l, "temp", 1); /* (#166: removing a midway title from Library keeps it in Continue Watching) */
+    lib_save(l); return;
+  }
   if (!l) l = lib_new_item(it);
   set_bool(l, "removed", 0); set_bool(l, "temp", 0);
   /* what the title page knows wins over what the item had */
@@ -698,14 +726,20 @@ int lib_cw_info(const Item *it, CwInfo *out) {
 float lib_trakt_resume(const char *id, const char *vid) {
   const TwPlay *t = tw_play_of(id); if (!t || strcmp(t->vid, vid && *vid ? vid : id)) return 0; cJSON *l = lib_get(id);
   return (double)t->at * 1000 > (js_obj(l, "state") ? lib_last_ms(l) : 0) + TW_NEWER ? t->pct : 0; }
+static void lib_fill_art(cJSON *l, const char *type, const char *id, int fresh);
 static char progId[SB_ID]; static Uint32 progPushT;
 void lib_set_progress(const char *id, const Item *it, const char *vid, double to, double dur, int force) {
   cJSON *l = lib_get(id); if (!l) l = lib_new_item(it); cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state"); if (!s) { s = cJSON_CreateObject(); cJSON_AddItemToObject(l, "state", s); }
   if (it && !strcmp(it->id, id)) { /* its pictures and name from the title playing now: art kept wrong once (a title cast over another) is put right */
     const char *k[4] = { "name", "poster", "background", "logo" }, *v[4] = { it->name, it->poster, it->background, it->logo };
     for (int i = 0; i < 4; i++) if (v[i][0] && strcmp(js_str(l, k[i], ""), v[i])) { cJSON_DeleteItemFromObjectCaseSensitive(l, k[i]); cJSON_AddStringToObject(l, k[i], v[i]); } }
+  if (!js_str(l, "name", "")[0]) { /* (#166: never leave a midway movie nameless so lib_cw_items never drops it) */
+    lib_fill_art(l, it && it->type[0] ? it->type : js_str(l, "type", "movie"), id, 0);
+    if (!js_str(l, "name", "")[0]) set_str(l, "name", id);
+  }
   if (js_bool(l, "removed", 0) && !js_bool(l, "temp", 0) && to > 0) { set_bool(l, "temp", 1); fprintf(stderr, "[lib] %s: out of the library and watched again: back in Continue Watching\n", id); } /* (as the official apps: watched again, it is in Continue Watching, still not in the library) */
   char iso[40]; now_iso(iso, sizeof iso);
+  if (to > 0 && !(dur > 0 && to > dur * 0.96)) { cJSON_DeleteItemFromObjectCaseSensitive(s, "flaggedWatched"); cJSON_AddNumberToObject(s, "flaggedWatched", 0); } /* (#166: rewatching a previously watched movie midway clears stale watched flag) */
   cJSON_DeleteItemFromObjectCaseSensitive(s, "timeOffset"); cJSON_AddNumberToObject(s, "timeOffset", to); cJSON_DeleteItemFromObjectCaseSensitive(s, "duration"); cJSON_AddNumberToObject(s, "duration", dur);
   cJSON_DeleteItemFromObjectCaseSensitive(s, "video_id"); cJSON_AddStringToObject(s, "video_id", vid ? vid : ""); cJSON_DeleteItemFromObjectCaseSensitive(s, "lastWatched"); cJSON_AddStringToObject(s, "lastWatched", iso);
   /* kept here every time; sent to the account at most once a minute, and at a pause, the close and the end
@@ -713,6 +747,7 @@ void lib_set_progress(const char *id, const Item *it, const char *vid, double to
   int push = force || strcmp(progId, id) || SDL_GetTicks() - progPushT >= 60000;
   if (push) { copy_str(progId, sizeof progId, id); progPushT = SDL_GetTicks(); }
   lib_store(l, push);
+  if (push && to > 0) store_flush(); /* (#166: ensure Continue Watching progress is flushed to disk on pause/exit) */
 }
 
 /* the watched bitfield (stremio-core's format): "<anchor video id>:<anchor index+1>:<base64(zlib(bits))>" */
@@ -841,6 +876,7 @@ int lib_series_watched(const cJSON *l, const cJSON *videos) {
 /* the badge is asked for every card in every frame and a series' answer decodes its bitfield against every episode:
    it is kept per title until the library or the metadata cache moves (a series: also each minute, it counts only
    the episodes aired by now). A hit touches the metadata as the lookup did, so the titles on screen stay cached. */
+static const cJSON *videos_cached(const char *id, cJSON **own);
 typedef struct { char id[SB_ID]; unsigned char series, on; unsigned lv, mv; long mn; int slot; } WMemo;
 static WMemo wMemo[256];
 int lib_item_watched(const Item *it) {
@@ -852,11 +888,13 @@ int lib_item_watched(const Item *it) {
   unsigned lv = libVer + (tw_ver() * 2u + (unsigned)tw_on()) * 7919u; /* (Trakt's marks move it too, and their switch) */
   if (w->id[0] && w->lv == lv && w->mv == metaVer && w->mn == mn && !strcmp(w->id, it->id) && w->series == series) { if (w->slot >= 0) metaMem[w->slot].use = ++metaUse; return w->on; }
   cJSON *l = lib_get(it->id); int on = 0, slot = -1;
-  if (l || tw_on()) { if (series) { slot = meta_slot("series", it->id); on = lib_series_watched(l, js_arr(slot >= 0 ? metaMem[slot].meta : NULL, "videos")); } else on = l ? lib_movie_watched(l) : tw_movie(it->id); }
+  if (l || tw_on()) {
+    if (series) { cJSON *own = NULL; slot = meta_slot("series", it->id); const cJSON *vids = slot >= 0 ? js_arr(metaMem[slot].meta, "videos") : videos_cached(it->id, &own); on = lib_series_watched(l, vids); cJSON_Delete(own); } /* (#145: fall back to disk cache when evicted from 40-entry metaMem) */
+    else on = l ? lib_movie_watched(l) : tw_movie(it->id);
+  }
   copy_str(w->id, sizeof w->id, it->id); w->series = (unsigned char)series; w->on = (unsigned char)on; w->lv = lv; w->mv = metaVer; w->mn = mn; w->slot = slot;
   return on;
 }
-static const cJSON *videos_cached(const char *id, cJSON **own);
 /* ---- marking watched by hand: one model for a film, a whole show and an episode (the player's credits use it too) ----
    episode ON : it and every aired episode before it watched (the specials left as they are); the show's place moves
                 to the start of the next aired episode ("Next episode" in Continue Watching), or, nothing next out,
@@ -1104,6 +1142,7 @@ static void on_streams(int st, const unsigned char *b, size_t n, void *ud) {
     int ok2 = st >= 200 && st < 300;
     if (!ok2 || !j) { if (st > 0 && !ok2) fprintf(stderr, "[addon] streams from %s: HTTP error %d (%u ms)\n", p->name, st, ms); else fprintf(stderr, "[addon] streams from %s: %s (%u ms)\n", p->name, ok2 ? "not JSON" : "no answer", ms); }
     else { const cJSON *a = js_arr(j, "streams"); fprintf(stderr, "[addon] streams from %s: %d (%u ms)\n", p->name, a ? cJSON_GetArraySize(a) : 0, ms); if (r->keep && a) kept_put(r->vid, p->idx, a); } /* (every answer, an empty one too: which addon gave what, how fast) */ /* (the code says why: refused, not found, the server's own failure) */
+    sb_addon_health_record(p->name, ok2 && j != NULL, (int)ms, st);
     streams_answer(p, js_arr(j, "streams")); net_json_free(j); }
   stream_part_done(p);
 }
@@ -1136,11 +1175,14 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
   if (own) { r->own = cJSON_Duplicate(own, 1); StreamPart *p = calloc(1, sizeof *p); p->req = r; copy_str(p->name, sizeof p->name, T("This title")); r->pending = r->count = 1;
     net_file("", on_own_streams, p); return r->tok; } /* (a file that is not there: answered on the next frame, never inside this call) */
   int idx = 0; const cJSON *ad;
+  int toMs = atoi(store_get("addonTimeout", "60")) * 1000; if (toMs < 5000) toMs = 5000; if (toMs > 60000) toMs = 60000; /* (#13: configurable addon timeout) */
   if (a) cJSON_ArrayForEach(ad, a) { if (!addon_serves(ad, "stream", type, vid)) continue; if (only >= 0 && idx != only) { idx++; continue; }
+    if (only < 0 && sb_addon_health_paused(addon_name(ad))) { fprintf(stderr, "[addon] circuit open for %s, skipping\n", addon_name(ad)); idx++; continue; }
+    if (r->keep) { char ak[150], bk[168]; sb_addon_key(ad, ak, sizeof ak); snprintf(bk, sizeof bk, "adBest_%s", ak); if (!strcmp(store_get(bk, "true"), "false")) { idx++; continue; } } /* (#13: per-addon auto-best opt-out) */
     StreamPart *p = calloc(1, sizeof *p); p->req = r; p->idx = idx++; p->at = SDL_GetTicks(); copy_str(p->name, sizeof p->name, addon_name(ad));
     char base[SB_ADDON_BASE], url[SB_ADDON_REQ], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); addon_url(url, sizeof url, base, "stream", type, vid, NULL); addon_q_add(url, sizeof url, aq);
     r->pending++; if (!r->keep && kept_get(vid, p->idx)) { net_file("", on_kept_streams, p); continue; } /* (just asked by the check: its answer, on the next frame) */
-    net_get_timeout(url, 60000, on_streams, p); } /* slow debrid addons and on-demand scrapers can take 20-50 s: the official apps wait as long */
+    net_get_timeout(url, toMs, on_streams, p); } /* slow debrid addons and on-demand scrapers */
   r->count = r->pending; if (!r->pending) { done(0, ud); free(r); return 0; }
   if (ans) ans(r->pending, r->count, ud); /* (how many were asked, at once: a wait can say how many are left from its start) */
   return r->tok;
@@ -1207,4 +1249,120 @@ void sb_suggest(const char *q, void (*cb)(ItemList *, char[6][128], int, void *)
   char first = (s[0] >= 'a' && s[0] <= 'z') || (s[0] >= '0' && s[0] <= '9') ? s[0] : 'x'; char enc[400]; urlenc(s, enc, sizeof enc);
   char url[600]; snprintf(url, sizeof url, "https://v3.sg.media-imdb.com/suggestion/%c/%s.json", first, enc);
   SugReq *r = malloc(sizeof *r); r->cb = cb; r->ud = ud; net_get_first(url, on_sug, r); /* (ahead of the rows' requests, as net.h says; an older answer is dropped by its token. From taljeri's #121) */
+}
+
+/* ---- addon health monitor & automatic circuit breaker (5-minute pause after 3 consecutive failures) ---- */
+#define AH_MAX 48
+static struct { char name[96]; int avgMs, fails, lastStatus; double pausedUntil; int seen; } AH[AH_MAX];
+static int ah_slot(const char *name, int create) {
+  if (!name || !*name) return -1;
+  for (int i = 0; i < AH_MAX; i++) if (AH[i].seen && !strcmp(AH[i].name, name)) return i;
+  if (!create) return -1;
+  for (int i = 0; i < AH_MAX; i++) if (!AH[i].seen) { AH[i].seen = 1; copy_str(AH[i].name, sizeof AH[i].name, name); return i; }
+  return 0;
+}
+void sb_addon_health_record(const char *name, int ok, int ms, int httpStatus) {
+  int i = ah_slot(name, 1); if (i < 0) return;
+  AH[i].lastStatus = httpStatus;
+  if (ok) {
+    AH[i].fails = 0; AH[i].pausedUntil = 0;
+    if (ms > 0) AH[i].avgMs = AH[i].avgMs ? (AH[i].avgMs * 3 + ms) / 4 : ms;
+  } else {
+    AH[i].fails++;
+    if (AH[i].fails >= 3) AH[i].pausedUntil = (double)time(NULL) + 300.0;
+  }
+}
+int sb_addon_health_paused(const char *name) {
+  int i = ah_slot(name, 0); if (i < 0) return 0;
+  if (AH[i].pausedUntil <= 0) return 0;
+  double now = (double)time(NULL);
+  if (now >= AH[i].pausedUntil) { AH[i].pausedUntil = 0; AH[i].fails = 0; return 0; }
+  return 1;
+}
+int sb_addon_health_get(const char *name, AddonHealth *out) {
+  int i = ah_slot(name, 0); if (i < 0) return 0;
+  if (out) {
+    double rem = AH[i].pausedUntil > 0 ? AH[i].pausedUntil - (double)time(NULL) : 0;
+    if (rem <= 0) { rem = 0; if (AH[i].pausedUntil > 0) { AH[i].pausedUntil = 0; AH[i].fails = 0; } }
+    out->avgMs = AH[i].avgMs; out->fails = AH[i].fails; out->lastStatus = AH[i].lastStatus; out->pausedSec = (int)rem;
+  }
+  return 1;
+}
+void sb_addon_health_reset(void) { memset(AH, 0, sizeof AH); }
+
+/* ---- quick season management ---- */
+void lib_season_watched(const char *id, const cJSON *videos, int season, int *outWatched, int *outTotal) {
+  int w = 0, tot = 0;
+  cJSON *l = id ? lib_get(id) : NULL;
+  const cJSON *v;
+  if (videos) cJSON_ArrayForEach(v, videos) {
+    int s = (int)js_num(v, "season", -1);
+    if (s != season) continue;
+    const char *vid = js_str(v, "id", ""); if (!*vid) continue;
+    tot++;
+    if (l && ep_flag(l, videos, vid)) w++;
+  }
+  if (outWatched) *outWatched = w;
+  if (outTotal) *outTotal = tot;
+}
+void lib_set_season_watched(const Item *show, const cJSON *videos, int season, int on) {
+  if (!show || !show->id[0] || !videos) return;
+  cJSON *l = lib_get(show->id);
+  const cJSON *v;
+  cJSON_ArrayForEach(v, videos) {
+    if ((int)js_num(v, "season", -1) != season) continue;
+    const char *vid = js_str(v, "id", ""); if (!*vid) continue;
+    int cur = l ? ep_flag(l, videos, vid) : 0;
+    if (cur == (on ? 1 : 0)) continue;
+    Item ep = *show; ep.ep = 1; copy_str(ep.videoId, sizeof ep.videoId, vid);
+    lib_set_watched(&ep, videos, on ? 1 : 0);
+    l = lib_get(show->id);
+  }
+}
+
+/* ---- profile watch statistics ---- */
+void sb_watch_stats(WatchStats *out) {
+  if (!out) return;
+  memset(out, 0, sizeof *out);
+  cJSON *lib = store_node("lib");
+  if (!cJSON_IsObject(lib)) return;
+  const cJSON *it;
+  double totalMs = 0;
+  cJSON_ArrayForEach(it, lib) {
+    if (!cJSON_IsObject(it)) continue;
+    if (!js_bool(it, "removed", 0)) out->libTotal++;
+    const char *ty = js_str(it, "type", "");
+    const cJSON *st = js_obj(it, "state"); if (!st) continue;
+    double ov = js_num(st, "overallTimeWatched", 0);
+    double tw = js_num(st, "timeWatched", 0);
+    double bestMs = ov > tw ? ov : tw;
+    if (!strcmp(ty, "movie")) {
+      if (lib_movie_watched(it)) { out->movies++; totalMs += bestMs > 600000 ? bestMs : 110.0 * 60000.0; }
+      else if (bestMs > 60000) totalMs += bestMs;
+    } else if (!strcmp(ty, "series")) {
+      int eps = 0;
+      const char *wstr = js_str(st, "watched", "");
+      if (wstr && *wstr) {
+        /* Stremio watched bitfield: "<lastVid>:<n>:<base64>" or count via overallTimeWatched */
+        const char *c1 = strchr(wstr, ':');
+        if (c1) {
+          int nbits = atoi(c1 + 1);
+          if (nbits > 0 && nbits < 5000) {
+            /* conservative count: if overallTimeWatched is present, prefer it; else estimate from timesWatched/bitfield */
+            eps = (int)js_num(st, "timesWatched", 0);
+            if (eps < 1) eps = 1;
+          }
+        }
+      }
+      if (bestMs > 600000) {
+        int est = (int)(bestMs / (42.0 * 60000.0) + 0.5);
+        if (est > eps) eps = est;
+        totalMs += bestMs;
+      } else if (eps > 0) {
+        totalMs += eps * 42.0 * 60000.0;
+      }
+      out->episodes += eps;
+    }
+  }
+  out->totalMin = (int)(totalMs / 60000.0 + 0.5);
 }

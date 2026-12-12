@@ -38,7 +38,7 @@
 #define EP_W 617.0f   /* episode card 589 + gap */
 #define MAXBTN 9 /* (Play, Trailer, Collection, Similar, Library, Reviews, the eye, the mark) */
 #define MAXSEASON 64
-#define MAXPPL 7 /* the first of the cast (TMDB's, in billing order): seven faces, clear of the poster */
+#define MAXPPL 12 /* (#8: include directors & wider cast for filmography browsing) */
 #define PP_VIS 10
 #define PP_STEP 154.0f   /* a face's column 140 + 14 */
 #define BD 76.0f         /* a round button */
@@ -257,12 +257,16 @@ static void ppl_build(void) {
   D.nppl = 0;
   { const Credit *c = NULL; int n = credits_get(D.p.it.type, ID(), &c); /* TMDB's people: the cast and the parts they play, with their photos */
     if (n < 0 && app_now() - D.openAt < 2.0) { faces_cancel(); D.pIdx = 0; return; } /* on its way: the row waits for it (2 s at most), never a short list replaced by it */
-    if (n > 0) { for (int i = 0; i < n && D.nppl < MAXPPL; i++) { int dup = 0; for (int k = 0; k < D.nppl && !dup; k++) dup = !strcmp(D.ppl[k].name, c[i].name); if (dup) continue;
-        Person *p = &D.ppl[D.nppl++]; memset(p, 0, sizeof *p); snprintf(p->name, sizeof p->name, "%s", c[i].name); snprintf(p->img, sizeof p->img, "%s", c[i].img); p->tid = c[i].tid; p->settled = 1;
+    if (n > 0) { int rich = 0; for (int i = 0; i < n && D.nppl < MAXPPL; i++) { int dup = 0; for (int k = 0; k < D.nppl && !dup; k++) dup = !strcmp(D.ppl[k].name, c[i].name); if (dup) continue;
+        Person *p = &D.ppl[D.nppl++]; memset(p, 0, sizeof *p); snprintf(p->name, sizeof p->name, "%s", c[i].name); snprintf(p->img, sizeof p->img, "%s", c[i].img); p->tid = c[i].tid; p->settled = 1; if (c[i].tid > 0 || c[i].img[0]) rich = 1;
         snprintf(p->role, sizeof p->role, "%s", c[i].kind == CRED_DIRECTOR ? T("Director") : c[i].kind == CRED_WRITER ? T("Writer") : c[i].role); }
       D.pIdx = keep < D.nppl ? keep : 0; faces_cancel();
-      int same = nold == D.nppl; for (int i = 0; same && i < D.nppl; i++) same = !strcmp(old[i], D.ppl[i].name);
-      if (same) for (int i = 0; i < D.nppl; i++) { D.ppl[i].a = kept[i].a; D.ppl[i].f = kept[i].f; } /* (the same people: their fades stay) */
+      if (rich) { int same = nold == D.nppl; for (int i = 0; same && i < D.nppl; i++) same = !strcmp(old[i], D.ppl[i].name);
+        if (same) for (int i = 0; i < D.nppl; i++) { D.ppl[i].a = kept[i].a; D.ppl[i].f = kept[i].f; } /* (the same people: their fades stay) */
+        return; }
+      /* (Cinemeta's names, no TMDB ids or photos: their pictures and IMDb ids found by name, as the names' own path) */
+      { const char *names[MAXPPL]; for (int i = 0; i < D.nppl; i++) names[i] = D.ppl[i].name;
+        if (D.nppl) faces_find(names, D.nppl, js_str(D.meta, "name", ""), on_face, (void *)(uintptr_t)D.gen); }
       return; } }
   const char *keys[3] = { "director", "writer", "cast" }; int maxn[3] = { 1, 1, 9 }; /* the cast first: two directors and two writers left room for five actors */
   for (int k = 0; k < 3; k++) { const cJSON *x = cJSON_GetObjectItem(D.meta, keys[k]), *e; int n = 0;
@@ -279,10 +283,13 @@ static void ppl_build(void) {
 }
 static void on_person_id(const char *imdb, void *ud) { /* a TMDB person: their IMDb id came, their films open */
   if ((unsigned)(uintptr_t)ud != D.gen || D.pIdx >= D.nppl || SCR != SCR_DETAIL) return; Person *p = &D.ppl[D.pIdx];
-  if (!imdb || !*imdb) { toast(T("No films found for this person"), 2600, NULL); return; } snprintf(p->id, sizeof p->id, "%s", imdb);
+  if (imdb && *imdb) snprintf(p->id, sizeof p->id, "%s", imdb);
+  else if (p->tid > 0) snprintf(p->id, sizeof p->id, "tp:%d", p->tid); /* (#8: TMDB filmography fallback when no IMDb id) */
+  else { toast(T("No films found for this person"), 2600, NULL); return; }
   extern void ppl_open_now(void); ppl_open_now(); }
 static void ppl_open(void) { if (D.pIdx < D.nppl && !D.ppl[D.pIdx].id[0] && D.ppl[D.pIdx].tid) { credits_person_imdb(D.ppl[D.pIdx].tid, on_person_id, (void *)(uintptr_t)D.gen); return; } extern void ppl_open_now(void); ppl_open_now(); }
-void ppl_open_now(void) { if (D.pIdx >= D.nppl) return; Person *p = &D.ppl[D.pIdx]; if (!p->id[0]) { toast(T("No films found for this person"), 2600, NULL); return; }
+void ppl_open_now(void) { if (D.pIdx >= D.nppl) return; Person *p = &D.ppl[D.pIdx]; if (!p->id[0] && p->tid > 0) snprintf(p->id, sizeof p->id, "tp:%d", p->tid); /* (#8: TMDB person filmography fallback) */
+  if (!p->id[0]) { toast(T("No films found for this person"), 2600, NULL); return; }
   DetailParams pp; memset(&pp, 0, sizeof pp); snprintf(pp.it.type, sizeof pp.it.type, "person"); snprintf(pp.it.id, sizeof pp.it.id, "%s", p->id); snprintf(pp.it.name, sizeof pp.it.name, "%s", p->name); snprintf(pp.it.poster, sizeof pp.it.poster, "%s", p->img);
   app_go(SCR_SIM, &pp, 0); }
 /* the facts under the meta line: the awards in gold (their first phrase), then where it comes from */
@@ -509,6 +516,7 @@ static void not_aired(const char *vid) {
 }
 static int key_in(int k);
 int detail_page_btn_key(int k) { if (k != K_LEFT && k != K_RIGHT && k != K_OK) return 0; D.zone = 0; return key_in(k); }
+static void season_toggle_watched(void);
 static int key_in(int k) {
   if (D.zone == 0) { int b0 = D.btnIdx, onMk = D.btnIdx < D.nbtn && D.btn[D.btnIdx].kind == B_MARK;
     if (onMk && k == K_RIGHT && D.mkSel < NSEG - 1) { D.mkSel++; sound_focus(); paint(); return 1; }
@@ -532,7 +540,8 @@ static int key_in(int k) {
     if (k == K_RIGHT) { if (D.seasonIdx < D.nseasons - 1) { D.seasonIdx++; queue_season(); } else nudge_start(&D.nudge, k); }
     else if (k == K_LEFT) { if (D.seasonIdx > 0) { D.seasonIdx--; queue_season(); } else nudge_start(&D.nudge, k); }
     else if (k == K_UP) { flush_season(); D.zone = 0; }
-    else if (k == K_DOWN || k == K_OK) { flush_season(); if (D.neps) D.zone = 2; else if (k == K_DOWN) nudge_start(&D.nudge, K_DOWN); }
+    else if (k == K_DOWN || k == K_OK) { flush_season(); if (D.neps) { D.zone = 2; if (k == K_OK && D.watched) { for (int i = 0; i < D.neps; i++) if (!D.watched[i]) { D.epIdx = i; break; } } } else if (k == K_DOWN) nudge_start(&D.nudge, K_DOWN); }
+    else if (k == K_YELLOW || k == K_BLUE) { flush_season(); season_toggle_watched(); paint(); return 1; }
     else if (k == K_BACK) return 0;
     paint(); return 1; }
   int e0 = D.epIdx;
@@ -609,6 +618,20 @@ static void tick(float dt) {
 static void ptr_off(void) { if (topNav.active) { topNav.active = 0; } }
 static void ppl_focus(int i, int b) { (void)b; ptr_off(); if (D.col >= 1) return; if (D.zone != 3 || D.pIdx != i) { flush_season(); if (D.zone != 3) { D.pRingEnter = 1; timer_start(&D.pRingPop, 0.2f); } D.zone = 3; D.pIdx = i; paint(); } }
 static void btn_focus(int i, int b) { (void)b; ptr_off(); if (D.col >= 2) return; if (D.zone != 0 || D.btnIdx != i) { flush_season(); D.btnIdx = i; D.zone = 0; paint(); } }
+static void season_toggle_watched(void) {
+  if (!D.nseasons || D.seasonIdx >= D.nseasons || !D.meta) return;
+  const cJSON *vids = js_arr(D.meta, "videos"); if (!vids) return;
+  int sn = D.seasons[D.seasonIdx].n, w = 0, tot = 0;
+  lib_season_watched(D.p.it.id, vids, sn, &w, &tot);
+  if (!tot) return;
+  int on = w < tot;
+  Item show = meta_item();
+  sound_play(SND_TOGGLE);
+  lib_set_season_watched(&show, vids, sn, on);
+  app_refresh_boards(); detail_refresh_watched();
+  toast(T(on ? "Season marked as watched" : "Season marked as unwatched"), 2200, NULL);
+}
+static void season_toggle_act(int a, int b) { (void)a; (void)b; season_toggle_watched(); paint(); }
 static void season_focus(int i, int b) { (void)b; ptr_off(); if (D.zone != 1 || D.seasonIdx != i) { D.zone = 1; paint(); } (void)i; }
 static void season_act(int i, int b) { (void)b; ptr_off(); D.zone = 1; if (i != D.seasonIdx) { flush_season(); D.seasonIdx = i; build_eps(); } paint(); }
 static void ep_focus(int i, int b) { (void)b; ptr_off(); if (D.zone != 2 || D.epIdx != i) { D.zone = 2; D.epIdx = i; paint(); } }
@@ -864,6 +887,22 @@ static void draw(void) {
     float ml = D.seasonsX.v > 2 ? 1 : 0, mr = D.seasonsX.v < tot - vw - 2 ? 1 : 0;
     if (ml) text_draw("\xe2\x80\xb9", rtl ? X1 - 2 : X0 + 2, sy - 2, 44, 300, WHITE_A(255), 0, 0, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
     if (mr) text_draw("\xe2\x80\xba", rtl ? X1 - vw + 2 : X0 + vw - 2, sy - 2, 44, 300, WHITE_A(255), 0, 0, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+    /* quick season watched pill on the right edge (pointer-clickable & Yellow/Blue key) */
+    if (D.meta && D.seasonIdx < D.nseasons) {
+      int sw2 = 0, st2 = 0; lib_season_watched(D.p.it.id, js_arr(D.meta, "videos"), D.seasons[D.seasonIdx].n, &sw2, &st2);
+      if (st2 > 0) {
+        int allW = sw2 >= st2; char slb[96];
+        snprintf(slb, sizeof slb, "%d/%d  \xc2\xb7  %s", sw2, st2, T(allW ? "Season watched" : "Mark season watched"));
+        float pw = text_width(slb, 22, 600, 0) + 56, ph = 46, px = rtl ? X0 : X1 - pw, py = sy + (h - ph) / 2;
+        if (px > (rtl ? X0 - 1 : X0 + vw + 16) || rtl) {
+          hit_add(px, py, pw, ph, NULL, season_toggle_act, 0, 0);
+          gfx_rrect(px, py, pw, ph, ph / 2, allW ? acc_a(0.32f) : WHITE_A(18));
+          gfx_ring(px, py, pw, ph, ph / 2, 1, allW ? acc_a(0.75f) : WHITE_A(36));
+          icon_draw(allW ? "check" : "eye", px + 16, py + (ph - 22) / 2, 22, allW ? ACC2 : WHITE_A(215));
+          text_draw(slb, px + 44, py + (ph - text_line_height(22)) / 2, 22, 600, allW ? WHITE_A(250) : WHITE_A(215), 0, 0, ALIGN_LEFT);
+        }
+      }
+    }
     /* the episodes */
     float ey = sy + sh + 24; gfx_clip_push(X0 - 40, ey - 30, W + 80, 604); /* room for the focused still to grow, and for the hold line around it */
     float ia = D.epsIn.on ? 1 - powf(1 - timer_x(&D.epsIn), 3) : 1; float ix = 34 * (1 - ia) * (rtl ? -1 : 1);

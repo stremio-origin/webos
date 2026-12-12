@@ -21,8 +21,10 @@
 #include "ui/gfx.h"
 #include "ui/text.h"
 #include "ui/img.h"
+#include "ui/palette.h"
 #include "ui/icon.h"
 #include "ui/widgets.h"
+#include "ui/osk.h"
 #include "ui/prompts.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +43,7 @@
 #include "core/best.h"
 #include "core/trailer.h"
 #include "core/tmdb.h"
+#include "core/credits.h"
 #include "core/audorig.h"
 #include "core/parental.h"
 #include "ui/glass.h"
@@ -100,11 +103,12 @@ typedef struct { float from, to, v, t, dur; const float *c; int on; } Mo;
 static void mo_set(Mo *m, float v) { m->from = m->to = m->v = v; m->on = 0; }
 static void mo_to(Mo *m, float to, float dur, const float *c, float delay) {
   if (m->to == to && (m->on || m->v == to)) return;
-  m->from = m->v; m->to = to; dur *= ANIM_SPEED; delay *= ANIM_SPEED; m->t = -delay; m->dur = dur > 0 ? dur : 1e-4f; m->c = c; m->on = 1; if (dur <= 0 && delay <= 0) { m->v = to; m->on = 0; }
+  float f = motion_factor(); if (f <= 0.00001f) { m->from = m->to = m->v = to; m->on = 0; m->t = 0; return; } /* (Animations off: in place at once) */
+  m->from = m->v; m->to = to; dur *= f; delay *= f; m->t = -delay; m->dur = dur > 0 ? dur : 1e-4f; m->c = c; m->on = 1; if (dur <= 0 && delay <= 0) { m->v = to; m->on = 0; }
 }
 static void mo_tick(Mo *m, float dt) { if (!m->on) return; m->t += dt; if (m->t < 0) return; float x = m->t / m->dur; if (x >= 1) { m->v = m->to; m->on = 0; return; } m->v = m->from + (m->to - m->from) * bez(m->c, x); }
 /* a keyframe entrance started at `at` (0 = none running): 0..1 */
-static float kf(double at, float dur, const float *c, float delay) { if (!at) return 1; return bez(c, (float)((app_now() - at - delay * ANIM_SPEED) / (dur * ANIM_SPEED))); }
+static float kf(double at, float dur, const float *c, float delay) { if (!at) return 1; float f = motion_factor(); if (f <= 0.00001f) return 1; return bez(c, (float)((app_now() - at - delay * f) / (dur * f))); }
 
 /* ---- state ---- */
 #define MAXBTN 12
@@ -127,9 +131,10 @@ static struct {
   /* the page's classes as motions: the title block, bar and buttons, the clock, the shades, the paused label, the spinner,
      the loading line, the seek pill, the knob, the prompt, the subtitles' lift */
   Mo in, artA, ttlA, ttlX, ttlY, barA, barY, btnA, btnY, topR, topY, dim, dimT, vig, pzA, bufA, lnA, skA, skS, knA, prA, prY, prB, subB, ccS, pgA, pgY, pwA, pwF;
-  struct { ParGuide g; int age, certAge, guideIn, certIn, asked; unsigned sess; double at, askAt; char cert[24], desc[120]; } pg; /* the viewer notice: an age and what for, as the picture comes, gone in 5 s */
+  struct { ParGuide g; int age, certAge, guideIn, certIn, asked; unsigned sess, reveal; double at, askAt; char cert[24], desc[120]; } pg; /* the viewer notice + the Parents Guide tab: an age, the community's votes and their examples */
   Mo posA; double posAt; int styK; /* the subtitle style card (mode 5): its showing, when the value last changed, which one (0 position, 1 size, 2 colour, 3 background, 4 brightness) */
   Mo dlyA, dlyR; int dlyF; double dlyAt; /* the delay card (mode 4): its showing, its focus ring's place, the focused button, when the value last changed */
+  Mo xrayA, xrayX, xrayTabX; int xrayIdx, xrayN, xrayTab, xrayZone, xrayPersonOn, xrayPersonTid, xrayWorkIdx, xrayWorkN, xrayConfirm, xrayConfirmBtn; char xrayPName[96], xrayPRole[96], xrayPImg[300]; /* X-Ray 2.5 hub (mode 8): tabs, actor drill-down, title jump, chapters, stream */
   double hideAt; int osd;
   /* the info chips: kept per place, each with its own entrance */
   struct { char t[100], old[100]; const char *icon; int bold, sep; double at, xAt; float delay, oldW; } chip[8]; int nchip; /* old, xAt, oldW: the words before a change, crossfading */
@@ -150,7 +155,7 @@ static struct {
   double liveT0, steadyAt; /* the first frame came / playing steadily since */ double vidAt; /* the stream asked for (a channel with no picture 12 s on: its next stream) */
   int ssOn; double ssAt, ssCheckAt, lastAct; double size; char sizeTxt[24]; unsigned sizeTok; int httpSt, sizeAns, canNext; double errAt; int lastVw, lastVh; double aspRefreshAt;
   /* the pointer: the time bubble over the bar */ int hvOn, barDown; float hvP; Mo hvA;
-  int extTry, embKnown, embWaitOver, sameWaitOver; double extRetryAt, embWaitAt, sameWaitAt; /* sameWait: a show's addon file, its addon's list awaited (10 s at most) */
+  int extTry, embKnown, embWaitOver, sameWaitOver, audWaitOver, adxWaitOver, subManual; double extRetryAt, embWaitAt, sameWaitAt, audWaitAt, adxWaitAt; /* sameWait: a show's addon file; audWait: settle audio first in smart mode; adxWait: addons before OpenSubtitles */
   /* the stream as its addon gave it (headers, group, file facts); the subtitles addons installed for this video, the
      language chosen in their tab */
   Stream st; int nSubAddons; char subLang[24]; unsigned ytTok;
@@ -161,6 +166,11 @@ static struct {
      read once as it comes (best_facts), the best fit for this TV among them all */
   struct { char vid[SB_VID]; struct { char name[96]; Stream *items; BestFacts *f; int n, st, nf, came; unsigned tok; Mo ia; } g[SRC_G]; int ng, on, bg, bi; } srcs; /* st: 0 not asked, 1 asked (or came, its streams still being read: nf of n, came set), 2 shown, 3 came empty; ia: its rows fading in as they come; bg/bi: the best fit (-1 none) */
   /* subs */ SubEntry *ext; int next_; int nExt, extLoading; char curSub[SB_SUB_URL + 8]; struct { int list; char addon[64], lang[24]; } pick; Cue *cues; int ncues; double subDelay; VidTrack emb[16]; int nEmb; int autoSubDone; unsigned subReq; unsigned trSubTok; int locDone;
+  /* (#10: dual subtitles, #1: sleep timer, #2: instant replay, #3: audio delay) */
+  Cue *dualCues; int nDualCues; unsigned dualTok; int dualOn; char dualUrl[SB_SUB_URL];
+  double sleepAt; int sleepEndEp;
+  double replayUntil; int replaySubWasOff;
+  double audDelay;
   int curAud; int autoAudDone; int didResume;
   /* sound this TV can't decode (DTS, TrueHD): when the DTS track started playing, the codecs refused on this stream (error
      200), what was said */ struct { double playAt, hidAt; char bad[4][16]; int nbad, said, gaveUp, switches;
@@ -182,6 +192,7 @@ static MkvSession *mkv;            /* the subtitle reader of the stream playing 
 static unsigned p2pTok;
 static void close_player(int goNext, int goSim);
 static int closeColl; static Item closeCollIt; /* closing for the next film of a collection: its page */
+static int closeJump; static Item closeJumpIt; /* X-Ray 2.5: closing to open an actor's movie/series detail page */
 static void show_osd(int keepFocus);
 static void paint_prompt(void);
 static void hide_osd(void);
@@ -408,15 +419,18 @@ static Item lib_item(void) { Item it; memset(&it, 0, sizeof it); snprintf(it.id,
 static int at_credits(void) {
   double d = dur(), t = video_time(); if (!(d > 0) || live_title()) return 0;
   if (P.outro.has && P.outro.s > d * 0.5 && t >= P.outro.s) return 1;
-  double tail = episodic() ? fmin(120, d * 0.1) : fmin(300, d * 0.06); return d - t <= tail || t / d > 0.95;
+  int wp = atoi(store_get("watchedPct", "90")); if (wp < 75) wp = 75; else if (wp > 98) wp = 98; /* (v1.2.3 QoL: configurable mark-watched threshold) */
+  double tail = episodic() ? fmin(120, d * 0.1) : fmin(300, d * 0.06); return d - t <= tail || (t / d) * 100.0 >= wp;
 }
 /* Continue Watching keeps a series at the latest episode watched: a newer one (or the same) takes the place as soon as
    it plays; an earlier one only once it is really watched (5 minutes, or 40 % of a short one), and then the episodes
    after it are unwatched (watching again from there); a special (season 0) never moves it */
 #define BACK_S 300.0
 static void ep_decide(void) {
-  if (P.epState) return; if (!P.videos && P.vid[0] && strcmp(P.vid, P.id) && P.played < 20) return; /* (the episode list still coming: up to 20 s of playback, then as before) */
-  P.epState = 1; if (!episodic() || !P.videos) return;
+  if (P.epState) return;
+  if (!episodic()) { P.epState = 1; return; } /* (#166: movies always save progress immediately, even if vid != id) */
+  if (!P.videos && P.vid[0] && strcmp(P.vid, P.id) && P.played < 20) return; /* (the episode list still coming: up to 20 s of playback, then as before) */
+  P.epState = 1; if (!P.videos) return;
   int sn, sp; int rn = lib_ep_rank(P.videos, P.vid, &sn); if (sn == 0) { P.epState = 3; return; }
   cJSON *l = lib_get(P.id); const char *cur = js_str(js_obj(l, "state"), "video_id", ""); if (!*cur || !strcmp(cur, P.vid)) return;
   int rp = lib_ep_rank(P.videos, cur, &sp); if (rn >= 0 && rp >= 0 && sp != 0 && rn < rp) { P.epState = 2; fprintf(stderr, "[lib] an earlier episode: the series stays at its place until this one is watched a while\n"); }
@@ -439,11 +453,15 @@ static int wrong_file(void) {
   if (P.wrong) return P.wrong > 0; if (P.isTrailer || !P.id[0] || no_lib() || live_title() || P.startAt < 0) return 0; /* ("Watch from the beginning": as always) */
   double dn = dur(); if (dn <= 0) return 0;
   cJSON *l = lib_get(P.id); const cJSON *st = js_obj(l, "state");
-  double d = st && !strcmp(js_str(st, "video_id", ""), P.vid) ? js_num(st, "duration", 0) / 1000 : 0, to = d > 0 ? js_num(st, "timeOffset", 0) / 1000 : 0;
+  const char *svid = st ? js_str(st, "video_id", "") : "";
+  int vidOk = !strcmp(svid, P.vid) || (!episodic() && !*svid);
+  double d = st && vidOk ? js_num(st, "duration", 0) / 1000 : 0, to = d > 0 ? js_num(st, "timeOffset", 0) / 1000 : 0;
   if (!(d > 0 && to > 5 && dn < d * 0.5 && (dn < 600 || to > dn - 30))) { P.wrong = -1; return 0; }
   P.wrong = 1; fprintf(stderr, "[player] not the file this place was kept in (%.0f s long, that one %.0f s, the place at %.0f s): nothing kept or marked\n", dn, d, to); return 1;
 }
-static void save_progress(int push) { double d = dur(); if (!P.id[0] || no_lib() || P.isTrailer || d <= 0 || live_title() || getenv("SB_PLAY_NOSAVE")) return; if (wrong_file()) return; /* (a live broadcast: no place in Continue Watching, nothing to resume) */ /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
+static void save_progress(int push) { double d = dur(), vt = video_time(); if (d <= 0 && P.meta) d = best_dur(P.meta, P.type) * 60.0; if (!P.id[0] || no_lib() || P.isTrailer || d <= 0 || live_title() || getenv("SB_PLAY_NOSAVE")) return; if (wrong_file()) return; /* (a live broadcast: no place in Continue Watching, nothing to resume) */ /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
+  if (!P.live && vt < 5) return; /* (#166: backing out while loading/buffering must never overwrite a saved position with 0) */
+  if (!P.didResume && vt < 5 && P.played < 5) return; /* (#166: don't clobber existing CW position before resume completes) */
   ep_decide(); if (P.epState != 1) return; /* an earlier episode not watched long enough yet, or a special: the series keeps its place */
   int ep = episodic() && P.next.has && P.next.vid[0];
   if (P.marked && !ep) return; /* watched to the credits, nothing after it: out of Continue Watching (marking it set its place to the start) */
@@ -451,8 +469,8 @@ static void save_progress(int push) { double d = dur(); if (!P.id[0] || no_lib()
   /* an episode watched to its credits with the next one out: the series waits at the start of the next one, as the
      official apps keep it (video_id the next, offset 1), so it stays in Continue Watching on the next episode */
   if (ep && (P.marked || P.ended || at_credits())) lib_set_progress(P.id, &it, P.next.vid, 1, 0, push);
-  else lib_set_progress(P.id, &it, P.vid, video_time() * 1000, d * 1000, push);
-  if (push) fprintf(stderr, "[lib] place kept: %s at %.0f of %.0f s\n", P.vid, video_time(), d);
+  else if (vt > 0) lib_set_progress(P.id, &it, P.vid, vt * 1000, d * 1000, push);
+  if (push && vt > 0) fprintf(stderr, "[lib] place kept: %s at %.0f of %.0f s\n", P.vid, vt, d);
   P.lastSave = now_(); }
 static void mark_watched(void) {
   if (P.isTrailer || P.marked || live_title() || no_lib() || getenv("SB_PLAY_NOSAVE")) return; if (wrong_file()) return; P.marked = 1; Item it = lib_item(); cJSON *l = lib_get(P.id); if (!l) l = lib_new_item(&it);
@@ -471,15 +489,23 @@ static void try_resume(void) {
   { float tp = lib_trakt_resume(P.id, P.vid); double d = dur(); if (tp > 0 && d > 0) { double sec = tp * d; /* Trakt's pause, the newer (another app, another device) */
       if (sec > 5 && sec < d - 30) { video_seek(sec); char ft[32]; fmt_time(sec, ft, sizeof ft); snprintf(resumeMsg, sizeof resumeMsg, "%s%s", T("Resuming from "), ft); fprintf(stderr, "[trakt] resumed at Trakt's pause, %.0f %%\n", tp * 100); } return; } }
   cJSON *l = lib_get(P.id); const cJSON *st = js_obj(l, "state"); if (!st) return;
-  if (!strcmp(js_str(st, "video_id", ""), P.vid) && js_num(st, "timeOffset", 0) > 5000) { double sec = js_num(st, "timeOffset", 0) / 1000, d = js_num(st, "duration", 0) / 1000;
+  const char *svid = js_str(st, "video_id", "");
+  if ((!strcmp(svid, P.vid) || (!episodic() && !*svid)) && js_num(st, "timeOffset", 0) > 5000) { double sec = js_num(st, "timeOffset", 0) / 1000, d = js_num(st, "duration", 0) / 1000;
     if (!d || sec < d - 30) { video_seek(sec); char ft[32]; fmt_time(sec, ft, sizeof ft); snprintf(resumeMsg, sizeof resumeMsg, "%s%s", T("Resuming from "), ft); } } /* said as the picture comes up, not while it loads behind the art */
 }
 
 /* ---- subtitles ---- */
 static const char *want_sub(void) { return store_get("subsLang", "eng"); }
-/* Settings > Subtitles > Subtitle preference: Forced only = a film starts with a forced track in that language (only
-   the lines in another language and the signs), or none; All subtitles = as always (PR #50) */
-static int want_forced(void) { return !strcmp(store_get("subsMode", "all"), "forced"); }
+/* Settings > Subtitles > Subtitle preference:
+   0 = smart (default): forced subtitles when active audio matches subtitle language, full normal subtitles otherwise
+   1 = all: always full normal subtitles
+   2 = forced: always forced subtitles only */
+static int subs_mode(void) {
+  const char *v = store_get("subsMode", "smart");
+  if (!strcmp(v, "forced")) return 2;
+  if (!strcmp(v, "all")) return 1;
+  return 0;
+}
 static int emb_forced(const VidTrack *t) { return t->forced || forcedsubs_name(t->name); } /* the file's flag, else the track's name */
 static int emb_comm(const VidTrack *t) { static const char *const W[] = { "comment", "kommentar", "commento", "comentario", "commentaar", "komentarz", "komment" }; for (size_t i = 0; i < sizeof W / sizeof *W; i++) if (strcasestr(t->name, W[i])) return 1; return 0; } /* (a commentary track, by its name: the automatic choice takes it only when nothing else is there) */
 static void tag_forced(char *lb, size_t cap, int forced) { /* " · Forced" after a forced track's name, unless the name says it */
@@ -499,12 +525,18 @@ static const char *SUB_COLORS[] = { "#ffffff", "#ffe600", "#00e5ff" }, *SUB_BGS[
    toward black, never see-through (readable over a bright scene) */
 static const char *SUB_BRIGHT[] = { "100", "80", "60", "40" };
 static int bright_idx(void) { const char *v = store_get("subsBright", "100"); for (int i = 0; i < 4; i++) if (!strcmp(SUB_BRIGHT[i], v)) return i; return 0; }
+/* (#127: subtitle alignment with RTL-aware Auto default) */
+static const char *SUB_ALIGNS[] = { "auto", "center", "left", "right" };
+static int align_idx(void) { const char *v = store_get("subsAlign", "auto"); for (int i = 0; i < 4; i++) if (!strcmp(SUB_ALIGNS[i], v)) return i; return 0; }
+static int sub_is_rtl(void);
+static int sub_align(void) { int a = align_idx(); return a == 2 ? ALIGN_LEFT : a == 3 ? ALIGN_RIGHT : a == 1 ? ALIGN_CENTER : sub_is_rtl() ? ALIGN_RIGHT : ALIGN_CENTER; }
 static uint32_t col_dim(uint32_t c, float k) { if (k >= 0.999f) return c; return (c & 0xff000000u) | ((uint32_t)(((c >> 16) & 255) * k) << 16) | ((uint32_t)(((c >> 8) & 255) * k) << 8) | (uint32_t)((c & 255) * k); }
 static int bg_idx(void) { const char *v = store_get("subsBgStyle", "0"); for (int i = 0; i < 3; i++) if (!strcmp(SUB_BGS[i], v)) return i; return 0; }
 static int color_idx(void) { const char *v = store_get("subsColor", "#ffffff"); for (int i = 0; i < 3; i++) if (!strcasecmp(SUB_COLORS[i], v)) return i; return -1; }
 static uint32_t hexcol(const char *h) { return 0xff000000u | (unsigned)strtoul(h + 1, NULL, 16); }
 static void refresh_tray(int kind) { if (P.tray.kind == kind) render_tray(0); }
 static void sync_stop(int keepTimes);
+static void sync_try_saved(void);
 static unsigned cueTimesGen; /* bumped when the lines' times change in place (Auto-sync): their index is made again */
 /* The chosen subtitle's progress. A token per choice (an answer for an earlier choice is dropped); while its lines
    load, the tray shows a spinner on it; a file that cannot be read says so. Each choice and its first line on screen
@@ -570,7 +602,7 @@ static void subs_off(void) { picPend = 0; sync_stop(0); snprintf(P.curSub, sizeo
 static void set_ext_sub(int list, const SubEntry *e);
 static void on_sub_cues(int status_, Cue *cues, int n, void *ud) {
   if (!P.open || (unsigned)(uintptr_t)ud != SL.tok || strncmp(P.curSub, "ext:", 4)) { subs_free(cues, n); return; } /* another choice since */
-  if (n > 0) { subs_free(P.cues, P.ncues); P.cues = cues; P.ncues = n; SL.wait = 0; free(extAss); extAss = subs_take_script(); extAssTok = SL.tok; if (extAss && !ass_seen(P.curSub + 4)) { fmt_add(url_h(P.curSub + 4))->kind = 2; } /* (styled: its row says so from now on) */ fprintf(stderr, "[subs] external: %d lines read in %.1f s\n", n, now_() - SL.at); refresh_tray(4); return; }
+  if (n > 0) { subs_free(P.cues, P.ncues); P.cues = cues; P.ncues = n; SL.wait = 0; free(extAss); extAss = subs_take_script(); extAssTok = SL.tok; if (extAss && !ass_seen(P.curSub + 4)) { fmt_add(url_h(P.curSub + 4))->kind = 2; } /* (styled: its row says so from now on) */ fprintf(stderr, "[subs] external: %d lines read in %.1f s\n", n, now_() - SL.at); sync_try_saved(); refresh_tray(4); return; }
   subs_free(cues, n);
   if (status_ <= 0 && !SL.retry) { SL.retry = 1; fprintf(stderr, "[subs] external: no answer, asking once more\n"); subs_load_lang(P.curSub + 4, P.pick.lang, on_sub_cues, (void *)(uintptr_t)SL.tok); return; } /* one network hiccup */
   fprintf(stderr, "[subs] external: failed (HTTP %d, %s)\n", status_, status_ >= 200 && status_ < 300 ? "nothing readable in it" : "no file");
@@ -697,7 +729,7 @@ static void show_pref_put(const char *k, const char *v) { /* v NULL: that one fo
   cJSON *a = store_node("showPrefs"); cJSON *n = cJSON_IsObject(a) ? cJSON_Duplicate(a, 1) : cJSON_CreateObject(); cJSON *o = cJSON_GetObjectItemCaseSensitive(n, P.id); if (!o) { o = cJSON_CreateObject(); cJSON_AddItemToObject(n, P.id, o); }
   cJSON_DeleteItemFromObjectCaseSensitive(o, k); if (v) cJSON_AddStringToObject(o, k, v); if (!cJSON_GetArraySize(o)) cJSON_DeleteItemFromObjectCaseSensitive(n, P.id); store_set_node("showPrefs", n); }
 static void show_pref_sub(void) { /* the subtitle on now, chosen by hand */
-  P.autoSubDone = 1; /* (a list arriving later never overrides it: Off picked while they load stays off) */
+  P.autoSubDone = 1; P.subManual = 1; /* (a list arriving later or audio switch never overrides a manual choice) */
   if (!show_prefs_on()) return; const char *w = want_sub(); char kind[8] = "", lang[24] = "", name[96] = "";
   if (!strcmp(P.curSub, "off")) snprintf(kind, sizeof kind, "off");
   else if (!strncmp(P.curSub, "emb:", 4)) { int n = atoi(P.curSub + 4); for (int i = 0; i < P.nEmb; i++) if (P.emb[i].idx == n) { snprintf(kind, sizeof kind, "emb"); snprintf(lang, sizeof lang, "%s", P.emb[i].lang); snprintf(name, sizeof name, "%s", P.emb[i].name); } }
@@ -719,6 +751,89 @@ static const char *aud_want(void) { const char *al = js_str(show_pref(), "al", N
 static void auto_sub_(void);
 static void auto_sub(void) { inAuto = 1; auto_sub_(); inAuto = 0; } /* (what set_emb_sub parks from here is the app's own choice) */
 static int picWait; /* (the automatic choice waits for the picture decoders to be looked for: tried again then) */
+static int sub_is_hi(const char *s) { /* (#11: detect SDH / Hearing-Impaired / CC tracks) */
+  if (!s || !*s) return 0;
+  return strcasestr(s, "sdh") || strcasestr(s, "hearing") || strcasestr(s, "closed caption") || strcasestr(s, "[hi]") || strcasestr(s, "(hi)") || strcasestr(s, ".hi.") || strcasestr(s, "_hi_") || strcasestr(s, " cc") || strcasestr(s, "[cc]") || strcasestr(s, "(cc)");
+}
+static int sub_hi_pref(void) { /* 0 any, 1 prefer non-HI, 2 prefer HI */
+  const char *v = store_get("subsHiPref", "any");
+  return !strcmp(v, "nohi") ? 1 : !strcmp(v, "hi") ? 2 : 0;
+}
+static int sub_hi_ok(int isHi, int pass) { int p = sub_hi_pref(); if (!p || pass > 0) return 1; return p == 1 ? !isHi : isHi; }
+/* (#10: dual / bilingual secondary subtitle loader) */
+static void on_dual_cues(int status_, Cue *cues, int n, void *ud) {
+  (void)status_;
+  if (!P.open || (unsigned)(uintptr_t)ud != P.dualTok) { subs_free(cues, n); return; }
+  subs_free(P.dualCues, P.nDualCues); P.dualCues = cues; P.nDualCues = n > 0 ? n : 0;
+  if (n > 0) fprintf(stderr, "[subs] dual secondary loaded: %d lines\n", n);
+}
+static void dual_sub_auto(void) {
+  const char *dl = store_get("subsDualLang", "");
+  if (!*dl || !P.dualOn || P.isTrailer || P.nDualCues > 0 || P.dualUrl[0]) return;
+  const SubEntry *pick = NULL;
+  for (int i = 0; i < P.nExt && !pick; i++) if (lang_match(P.ext[i].lang, dl) && strcmp(P.ext[i].url, P.curSub + (strncmp(P.curSub, "ext:", 4) ? 0 : 4))) pick = &P.ext[i];
+  for (int i = 0; i < P.nAdx && !pick; i++) if (lang_match(P.adx[i].lang, dl) && strcmp(P.adx[i].url, P.curSub + (strncmp(P.curSub, "ext:", 4) ? 0 : 4))) pick = &P.adx[i];
+  if (!pick) return;
+  snprintf(P.dualUrl, sizeof P.dualUrl, "%s", pick->url); P.dualTok++;
+  subs_load_lang(pick->url, pick->lang, on_dual_cues, (void *)(uintptr_t)P.dualTok);
+}
+static void dual_sub_toggle(void) {
+  const char *dl = store_get("subsDualLang", "");
+  if (!*dl) { toast(T("Set a secondary subtitle language in Settings first"), 2500, NULL); return; }
+  P.dualOn = !P.dualOn;
+  if (P.dualOn) { P.dualUrl[0] = 0; dual_sub_auto(); toast(T("Dual subtitles on"), 1800, NULL); }
+  else toast(T("Dual subtitles off"), 1800, NULL);
+}
+static int aud_list(VidTrack *ts, int max);
+static int aud_original_mode(void);
+static void cur_audio_lang(char *out, size_t cap) {
+  out[0] = 0;
+  if (P.dts.conv && P.dts.convOrd >= 0 && mkv && mkv_listed(mkv)) {
+    MkvAudio ma[16]; int m = mkv_audio_tracks(mkv, ma, 16);
+    if (P.dts.convOrd < m && ma[P.dts.convOrd].lang[0] && strcasecmp(ma[P.dts.convOrd].lang, "und")) {
+      snprintf(out, cap, "%s", ma[P.dts.convOrd].lang); return;
+    }
+  }
+  VidTrack ts[16]; int n = aud_list(ts, 16);
+  if (n > 0) {
+    int sel = P.curAud >= 0 ? P.curAud : video_audio_current(), k = 0;
+    for (int i = 0; i < n; i++) if (ts[i].idx == sel) { k = i; break; }
+    if (ts[k].lang[0] && strcasecmp(ts[k].lang, "und")) { snprintf(out, cap, "%s", ts[k].lang); return; }
+    if (mkv && mkv_listed(mkv)) {
+      MkvAudio ma[16]; int m = mkv_audio_tracks(mkv, ma, 16);
+      if (k < m && ma[k].lang[0] && strcasecmp(ma[k].lang, "und")) { snprintf(out, cap, "%s", ma[k].lang); return; }
+    }
+  }
+  const char *aw = aud_want();
+  if (*aw) { snprintf(out, cap, "%s", aw); return; }
+  if (aud_original_mode()) { const char *ol = tmdb_orig_lang(P.id); if (ol && *ol) snprintf(out, cap, "%s", ol); }
+}
+static int cur_sub_is_forced(void) {
+  if (!strncmp(P.curSub, "emb:", 4)) {
+    int idx = atoi(P.curSub + 4);
+    for (int i = 0; i < P.nEmb; i++) if (P.emb[i].idx == idx) return emb_forced(&P.emb[i]);
+  } else if (!strncmp(P.curSub, "ext:", 4)) {
+    const char *u = P.curSub + 4;
+    for (int i = 0; i < P.nAdx; i++) if (!strcmp(P.adx[i].url, u)) return P.adx[i].forced != 0;
+    for (int i = 0; i < P.nExt; i++) if (!strcmp(P.ext[i].url, u)) return P.ext[i].forced != 0;
+  }
+  return 0;
+}
+static void subs_reeval_for_audio(void) {
+  if (!P.open || P.isTrailer || P.subManual) return;
+  if (subs_mode() != 0) { if (!P.autoSubDone) auto_sub(); return; }
+  const cJSON *sp = show_pref(); const char *pk = js_str(sp, "sk", "");
+  if (!strcmp(pk, "off")) return;
+  const char *w = *pk ? js_str(sp, "sl", "") : want_sub(); if (!*w) return;
+  char audL[24] = ""; cur_audio_lang(audL, sizeof audL);
+  int wantFo = (*audL && lang_match(audL, w)) ? 1 : 0;
+  int isOff = !strcmp(P.curSub, "off");
+  int isFo = isOff ? -1 : cur_sub_is_forced();
+  if (!isOff && isFo == wantFo && P.autoSubDone) return;
+  if (!isOff) subs_off();
+  P.autoSubDone = 0; P.adxWaitOver = 0; P.adxWaitAt = 0;
+  auto_sub();
+}
 static void auto_sub_(void) {
   if (P.autoSubDone || strcmp(P.curSub, "off")) return;
   const cJSON *sp = show_pref(); const char *pk = js_str(sp, "sk", ""), *pn = js_str(sp, "sn", "");
@@ -726,21 +841,42 @@ static void auto_sub_(void) {
     if (pic && (!txt || (!strcmp(pk, "emb") && *pn)) && P.mkvTracksOk && mkv && pics_here() && !picsubs_known()) { picWait = 1; return; } } /* (a picture track this choice may take: a moment, whether this app can draw it decides) */
   if (!strcmp(pk, "off")) { P.autoSubDone = 1; return; } /* this show: none, as chosen */
   const char *w = *pk ? js_str(sp, "sl", "") : want_sub(); if (!*w) return;
+  int mode = subs_mode();
+  if (mode == 0 && !P.autoAudDone && !P.audWaitOver) { if (!P.audWaitAt) P.audWaitAt = now_() + 6; return; } /* Smart mode: let audio track selection settle first (6 s max) */
   again:;
   if (!strcmp(pk, "ext") && (P.nExt || P.nAdx)) { /* this show's file from an addon: the same addon first, the language */
     for (int pass = 0; pass < 2; pass++) { if (pass && (*pn ? P.adxLoading : P.extLoading) && !P.sameWaitOver) { if (!P.sameWaitAt) P.sameWaitAt = now_() + 10; return; } /* (any addon's file in that language only once the list that may hold the same addon's is in, or 10 s on) */
       for (int i = 0; i < P.nAdx; i++) if (lang_match(P.adx[i].lang, w) && (pass || !strcmp(P.adx[i].addon, pn))) { P.autoSubDone = 1; set_ext_sub(2, &P.adx[i]); sync_auto_arm(); return; }
       for (int i = 0; i < P.nExt; i++) if (lang_match(P.ext[i].lang, w) && (pass || !strcmp(P.ext[i].addon, pn))) { P.autoSubDone = 1; set_ext_sub(1, &P.ext[i]); sync_auto_arm(); return; } }
     if (P.extLoading || P.adxLoading) return; } /* (the lists still coming) */
-  int txt = 0; for (int j = 0; j < P.nEmb && j < 16; j++) if (embKind[j] == 1 || embKind[j] == 2) txt = 1; /* (a picture track chosen by itself only where the file has no text one, and once the TV lists it: as before they were listed) */
+  int txt = 0; for (int j = 0; j < P.nEmb && j < 16; j++) if (embKind[j] == 1 || embKind[j] == 2) txt = 1;
   if (!strcmp(pk, "emb") && *pn) for (int pt = 0; pt < 2; pt++) for (int j = 0; j < P.nEmb; j++) if (lang_match(P.emb[j].lang, w) && !strcmp(P.emb[j].name, pn) && (j >= 16 || embKind[j] != 3 ? !pt : pt && (pics_ours(j) || !P.dts.conv) && !(P.emb[j].idx >= 0 && P.emb[j].idx < 32 && (P.picGaveUp >> P.emb[j].idx & 1)))) { P.autoSubDone = 1; set_emb_sub(P.emb[j].idx); return; } /* the same track by its name */
-  int fo = want_forced(), em = -1;
-  for (int j = 0; j < P.nEmb; j++) if ((j >= 16 || embKind[j] != 3 || (!txt && !(P.emb[j].idx >= 0 && P.emb[j].idx < 32 && (P.picGaveUp >> P.emb[j].idx & 1)) && (pics_ours(j) || (!P.dts.conv && (tv_has_text(P.emb[j].idx) || pics_lg())))) /* (LG: chosen now, the TV handed it once it lists it, let go after 10 s if it never does; a conversion moves it here) */) && lang_match(P.emb[j].lang, w) && (!fo || emb_forced(&P.emb[j])) && (em < 0 || (emb_comm(&P.emb[em]) && !emb_comm(&P.emb[j])) || (emb_comm(&P.emb[em]) == emb_comm(&P.emb[j]) && !fo && emb_forced(&P.emb[em]) && !emb_forced(&P.emb[j])))) em = j; /* (a commentary track only when nothing else is there) */ /* (All subtitles: a full track over a forced one, flagged or only named so: an anime's "Songs & Signs" listed first showed no dialogue) */
-  if (em >= 0) { P.autoSubDone = 1; set_emb_sub(P.emb[em].idx); return; } /* embedded wins: it is in sync with the file */
-  if (!P.embKnown && !P.embWaitOver) { if (!P.embWaitAt) P.embWaitAt = now_() + 8; return; } /* the file's own tracks get 8 s to show up first */
-  for (int pass = 0; pass < 2; pass++) { /* the variant asked for first (Brazilian for Brazilian, European for European), then any */
-    for (int i = 0; i < P.nExt; i++) if (lang_match(P.ext[i].lang, w) && (!fo || P.ext[i].forced) && (pass || variant_ok(P.ext[i].lang, w))) { P.autoSubDone = 1; set_ext_sub(1, &P.ext[i]); sync_auto_arm(); return; }
-    for (int i = 0; i < P.nAdx; i++) if (lang_match(P.adx[i].lang, w) && (!fo || P.adx[i].forced) && (pass || variant_ok(P.adx[i].lang, w))) { P.autoSubDone = 1; set_ext_sub(2, &P.adx[i]); sync_auto_arm(); return; } }
+  char audL[24] = "";
+  int fo = (mode == 2);
+  if (mode == 0) { cur_audio_lang(audL, sizeof audL); fo = (*audL && lang_match(audL, w)) ? 1 : 0; }
+  /* Tier 1: Embedded subtitle tracks in the file (exact forced vs normal match) */
+  int em = -1;
+  for (int hiP = 0; hiP < 2 && em < 0; hiP++) /* (#11: apply HI/SDH preference before falling back) */
+    for (int j = 0; j < P.nEmb; j++) if (sub_hi_ok(sub_is_hi(P.emb[j].name), hiP) && (j >= 16 || embKind[j] != 3 || (!txt && !(P.emb[j].idx >= 0 && P.emb[j].idx < 32 && (P.picGaveUp >> P.emb[j].idx & 1)) && (pics_ours(j) || (!P.dts.conv && (tv_has_text(P.emb[j].idx) || pics_lg()))))) && lang_match(P.emb[j].lang, w) && (emb_forced(&P.emb[j]) != 0) == fo && (em < 0 || (emb_comm(&P.emb[em]) && !emb_comm(&P.emb[j])))) em = j;
+  if (em >= 0) { fprintf(stderr, "[subs] auto pick (file, %s, audio=%s): #%d %s\n", fo ? "forced" : "normal", *audL ? audL : "?", P.emb[em].idx, P.emb[em].name); P.autoSubDone = 1; set_emb_sub(P.emb[em].idx); return; }
+  if (!P.embKnown && !P.embWaitOver) { if (!P.embWaitAt) P.embWaitAt = now_() + 6; return; } /* give embedded tracks 6 s to show up first */
+  /* Tier 2: Stremio subtitle addons (P.adx) — strictly before built-in OpenSubtitles */
+  for (int hiP = 0; hiP < 2; hiP++) for (int pass = 0; pass < 2; pass++)
+    for (int i = 0; i < P.nAdx; i++) if (lang_match(P.adx[i].lang, w) && (P.adx[i].forced != 0) == fo && sub_hi_ok(sub_is_hi(P.adx[i].name) || sub_is_hi(P.adx[i].rel) || sub_is_hi(P.adx[i].label), hiP) && (pass || variant_ok(P.adx[i].lang, w))) {
+      fprintf(stderr, "[subs] auto pick (addon %s, %s, audio=%s)\n", P.adx[i].addon, fo ? "forced" : "normal", *audL ? audL : "?");
+      P.autoSubDone = 1; set_ext_sub(2, &P.adx[i]); sync_auto_arm(); return;
+    }
+  if (P.adxLoading && !P.adxWaitOver) { if (!P.adxWaitAt) P.adxWaitAt = now_() + 6; return; } /* wait up to 6 s for addons before OpenSubtitles */
+  /* Tier 3: Built-in OpenSubtitles (P.ext) — strictly last resort */
+  for (int hiP = 0; hiP < 2; hiP++) for (int pass = 0; pass < 2; pass++)
+    for (int i = 0; i < P.nExt; i++) if (lang_match(P.ext[i].lang, w) && (P.ext[i].forced != 0) == fo && sub_hi_ok(sub_is_hi(P.ext[i].name) || sub_is_hi(P.ext[i].rel) || sub_is_hi(P.ext[i].label), hiP) && (pass || variant_ok(P.ext[i].lang, w))) {
+      fprintf(stderr, "[subs] auto pick (OpenSubtitles fallback, %s, audio=%s)\n", fo ? "forced" : "normal", *audL ? audL : "?");
+      P.autoSubDone = 1; set_ext_sub(1, &P.ext[i]); sync_auto_arm(); return;
+    }
+  if (fo && !P.extLoading && !P.adxLoading && (P.embKnown || P.embWaitOver)) {
+    fprintf(stderr, "[subs] smart/forced: no forced %s found (audio=%s) -> staying off\n", w, *audL ? audL : "?");
+    P.autoSubDone = 1; return;
+  }
   if (*pk && !P.extLoading && !P.adxLoading && *want_sub() && !lang_match(w, want_sub())) { /* this show's language not in this episode, every list in: the settings' */
     fprintf(stderr, "[subs] no %s for this show here: the settings' %s\n", w, want_sub()); pk = ""; pn = ""; w = want_sub(); goto again; }
 }
@@ -828,9 +964,38 @@ static void sync_stop(int keepTimes) {
   if (!keepTimes) { free(SY.base); SY.base = NULL; SY.nbase = 0; }
 }
 static void sync_end(const char *why) { if (SY.job) { subsync_drop(SY.job); SY.job = NULL; } SY.phase = 0; if (!SY.quiet) snprintf(SY.st, sizeof SY.st, "%s", why); fprintf(stderr, "[subsync] %s%s\n", SY.quiet ? "(by itself) " : "", why); SY.quiet = 0; refresh_tray(4); }
+/* (#127: persist confident auto-sync offset & rate per video ID + subtitle URL/lang + stream release filename) */
+static int sync_store_key(char *out, size_t cap) {
+  if (!P.vid[0] || strncmp(P.curSub, "ext:", 4) || P.isTrailer) return 0;
+  unsigned long long h = 1469598103934665603ull;
+  const char *parts[4] = { P.vid, P.curSub + 4, P.pick.lang, P.st.filename };
+  for (int q = 0; q < 4; q++) { for (const char *c = parts[q]; *c; c++) h = (h ^ (unsigned char)*c) * 1099511628211ull; h = (h ^ 0x1f) * 1099511628211ull; }
+  snprintf(out, cap, "subsync_%016llx", h); return 1;
+}
+static void sync_save(double f, double d) {
+  char k[40], v[64]; if (!sync_store_key(k, sizeof k)) return;
+  snprintf(v, sizeof v, "%.8f %.4f", f, d); store_set(k, v);
+}
+static void sync_forget(void) { char k[40]; if (sync_store_key(k, sizeof k)) store_set(k, ""); }
+static int sync_has_saved(void) {
+  char k[40]; if (!sync_store_key(k, sizeof k)) return 0;
+  const char *v = store_get(k, ""); double f = 0, d = 0;
+  return v && *v && sscanf(v, "%lf %lf", &f, &d) == 2 && f > 0.5 && f < 2.0;
+}
+static void sync_try_saved(void) {
+  char k[40]; if (!sync_store_key(k, sizeof k) || !P.ncues) return;
+  const char *v = store_get(k, ""); double f = 0, d = 0;
+  if (!v || !*v || sscanf(v, "%lf %lf", &f, &d) != 2 || f <= 0.5 || f >= 2.0) return;
+  free(SY.base); SY.base = malloc((size_t)P.ncues * 2 * sizeof *SY.base); SY.nbase = SY.base ? P.ncues : 0;
+  if (!SY.base) return;
+  for (int i = 0; i < P.ncues; i++) { SY.base[2 * i] = P.cues[i].s; SY.base[2 * i + 1] = P.cues[i].e; P.cues[i].s = SY.base[2 * i] * f + d; P.cues[i].e = SY.base[2 * i + 1] * f + d; }
+  cueTimesGen++; SY.f = f; SY.d = d; P.subDelay = 0; SY.autoWant = 0;
+  snprintf(SY.st, sizeof SY.st, "%s", T("Saved sync applied"));
+  fprintf(stderr, "[subsync] applied saved sync (f=%.6f, d=%+.2f s)\n", f, d);
+}
 static void sync_undo(void) { /* Reset: the lines' own times again */
   if (SY.base && SY.nbase == P.ncues) { for (int i = 0; i < P.ncues; i++) { P.cues[i].s = SY.base[2 * i]; P.cues[i].e = SY.base[2 * i + 1]; } cueTimesGen++; }
-  sync_stop(0);
+  sync_forget(); sync_stop(0);
 }
 static void sync_run(void) {
   if (SY.phase && SY.quiet) { SY.quiet = 0; snprintf(SY.st, sizeof SY.st, "%s", SY.phase == 2 ? (SY.stage ? T("Looking for a matching subtitle…") : T("Syncing…")) : T("Syncing…")); refresh_tray(4); return; } /* the check the app was making by itself: now shown */
@@ -865,7 +1030,7 @@ static void sync_by_ref(const char *why) {
   if (!SY.job) { sync_end(T("Couldn’t sync")); return; }
   SY.phase = 2; SY.stage = 1; if (!SY.quiet) snprintf(SY.st, sizeof SY.st, "%s", sync_wait_txt(1)); refresh_tray(4);
 }
-static void sync_auto_arm(void) { if (!P.nEmb && !P.isTrailer) { SY.autoWant = 1; SY.autoTok = SL.tok; SY.autoAt = now_(); } } /* (a file with subtitles of its own has them chosen instead) */
+static void sync_auto_arm(void) { if (!P.isTrailer && strcmp(store_get("subsAutoSync", "true"), "false") != 0) { SY.autoWant = 1; SY.autoTok = SL.tok; SY.autoAt = now_(); } } /* auto-sync downloaded subtitles whenever enabled */
 /* the subtitle the app chose by itself at the start, for a file with no subtitles of its own: checked once its lines are
    in and the lists have answered (or 15 s on), quietly; lined up only when clearly out (half a second or more, or the
    wrong speed) and the viewer has set no delay, then said in a toast */
@@ -889,6 +1054,7 @@ static void sync_tick(void) {
       for (int i = 0; i < SY.nbase; i++) { SY.base[2 * i] = P.cues[i].s; SY.base[2 * i + 1] = P.cues[i].e; } }
     if (!SY.base) { sync_end(T("Couldn’t sync")); return; }
     for (int i = 0; i < P.ncues; i++) { P.cues[i].s = SY.base[2 * i] * r.f + r.d; P.cues[i].e = SY.base[2 * i + 1] * r.f + r.d; } cueTimesGen++; SY.f = r.f; SY.d = r.d;
+    sync_save(r.f, r.d); /* (#127: remember confident auto-sync for this video + subtitle file) */
     P.subDelay = 0;
     char n[24]; snprintf(n, sizeof n, "%s%.1f", sh >= 0 ? "+" : "", sh); char st[160]; snprintf(st, sizeof st, "%s %s%s%s", T("Synced"), T1("{n} s", "n", n), fabs(r.f - 1) > 0.001 ? "  ·  " : "", fabs(r.f - 1) > 0.001 ? T("speed fixed") : "");
     int q = SY.quiet; SY.quiet = 0; sync_end(st); toast(q ? T1("Subtitles synced {n} s", "n", n) : SY.st, 3000, NULL); return; }
@@ -917,7 +1083,7 @@ static void sync_tick(void) {
 }
 
 /* ---- audio ---- */
-static void set_audio(int i) { P.curAud = i; video_select_audio(i); P.infoKey[0] = 0; }
+static void set_audio(int i) { P.curAud = i; video_select_audio(i); P.infoKey[0] = 0; subs_reeval_for_audio(); }
 /* ---- sound this TV can't decode: DTS where it was seen failing (or not yet seen playing), TrueHD always (passed
    through to a receiver only), and any codec the TV refused on this stream (error 200: the picture plays on) ---- */
 static int aud_kind(const char *codec) { /* 1 DTS, 2 TrueHD, 0 another; the TV's names ("dts") and Matroska's ("A_DTS") alike */
@@ -948,15 +1114,15 @@ static void aud_label(const VidTrack *t, char *out, size_t cap) { /* "AC3 5.1" *
    not the one playing; the file's own choice otherwise. Asked while the tracks come, until it is known */
 static int aud_original_mode(void) { return !strcmp(store_get("defaultAudioTrack", "orig"), "orig") || strcmp(store_get("enableDefaultAudioTrack", "false"), "true"); }
 static void auto_audio_original(void) {
-  if (P.isTrailer || !aud_original_mode()) { P.autoAudDone = 1; return; }
+  if (P.isTrailer || !aud_original_mode()) { P.autoAudDone = 1; subs_reeval_for_audio(); return; }
   const char *ol = tmdb_orig_lang(P.id); if (!ol) return; /* (still asked: again in a moment) */
-  if (!*ol) { P.autoAudDone = 1; fprintf(stderr, "[audio] Original: the title's language isn't known, the file's own track\n"); return; }
+  if (!*ol) { P.autoAudDone = 1; fprintf(stderr, "[audio] Original: the title's language isn't known, the file's own track\n"); subs_reeval_for_audio(); return; }
   VidTrack ts[16]; int n = aud_list(ts, 16); if (!n) return; /* (the tracks not listed yet) */
   AudInfo ai[16]; MkvAudio ma[16]; int m = mkv && mkv_listed(mkv) ? mkv_audio_tracks(mkv, ma, 16) : 0;
   for (int i = 0; i < n; i++) { ai[i].lang = ts[i].lang; ai[i].name = ts[i].name[0] ? ts[i].name : m == n ? ma[i].name : ""; ai[i].def = m == n ? ma[i].def : 0; ai[i].bad = aud_bad(&ts[i]); }
   int pick = aud_pick_original(ol, ai, n, subs_lang_match); P.autoAudDone = 1;
-  if (pick < 0) { fprintf(stderr, "[audio] Original: no %s track in this file, its own stays\n", ol); return; }
-  if (ts[pick].idx == video_audio_current()) { fprintf(stderr, "[audio] Original: %s already plays (%d of %d)\n", ol, pick + 1, n); return; }
+  if (pick < 0) { fprintf(stderr, "[audio] Original: no %s track in this file, its own stays\n", ol); subs_reeval_for_audio(); return; }
+  if (ts[pick].idx == video_audio_current()) { fprintf(stderr, "[audio] Original: %s already plays (%d of %d)\n", ol, pick + 1, n); subs_reeval_for_audio(); return; }
   set_audio(ts[pick].idx); fprintf(stderr, "[audio] Original: the %s track (%d of %d: %s)\n", ol, pick + 1, n, ai[pick].name); }
 static void auto_audio(void) {
   if (P.autoAudDone) return; const char *want = aud_want(), *an = js_str(show_pref(), "an", ""); if (!*want) { auto_audio_original(); return; } /* (this show's own, else the settings'; neither: Original) */
@@ -968,7 +1134,9 @@ static void auto_audio(void) {
   if (pick < 0 && *dw && !lang_match(dw, want)) { for (int i = 0; i < n; i++) if (lang_match(ts[i].lang, dw) && (pick < 0 || (aud_bad(&ts[pick]) && !aud_bad(&ts[i])))) pick = i; /* this show's not in this episode: the settings' */
     if (pick >= 0) fprintf(stderr, "[audio] no %s for this show here: the settings' %s\n", want, dw); }
   if (pick < 0 && strcmp(want, "eng")) for (int i = 0; i < n; i++) if (lang_match(ts[i].lang, "eng") && (pick < 0 || (aud_bad(&ts[pick]) && !aud_bad(&ts[i])))) pick = i; /* not in the file: English, when the file has it */
-  if (pick >= 0) { P.autoAudDone = 1; set_audio(ts[pick].idx); fprintf(stderr, "[audio] %s track chosen: %s (%d of %d)\n", want, ts[pick].lang, pick + 1, n); }
+  P.autoAudDone = 1;
+  if (pick >= 0) { set_audio(ts[pick].idx); fprintf(stderr, "[audio] %s track chosen: %s (%d of %d)\n", want, ts[pick].lang, pick + 1, n); }
+  else { subs_reeval_for_audio(); }
 }
 /* No track this TV plays: the file is converted on the TV itself (video copied, the sound as Dolby Digital 5.1) and
    played from a local HLS stream through the same pipeline, from the same moment; the subtitles still read the file.
@@ -1071,7 +1239,7 @@ static void dts_conv_tick(void) {
       if (video_state() == VID_IDLE) { P.live = 0; P.liveT0 = 0; P.didResume = 0; video_load(play_url()); } /* the picture as before, without its sound */
       return; }
     P.dts.conv = 2; P.dts.hevc = strstr(ci.vcodec, "hevc") != NULL; P.dts.convT0 = now_(); P.dts.okAt = 0;
-    { const char *fc = strstr(ci.path, "E-AC3") || strstr(ci.path, "EAC3") ? "E-AC3" : strstr(ci.path, "AC3") ? "AC3" : strstr(ci.path, "AAC") ? "AAC" : ""; char chs[8] = ""; if (ci.outCh >= 3) snprintf(chs, sizeof chs, " %d.1", ci.outCh - 1); else if (ci.outCh > 0) snprintf(chs, sizeof chs, " %d.0", ci.outCh);
+    { const char *fc = strcasestr(ci.path, "e-ac3") || strcasestr(ci.path, "eac3") ? "E-AC3" : strcasestr(ci.path, "ac3") ? "AC3" : strcasestr(ci.path, "aac") ? "AAC" : ""; char chs[8] = ""; if (ci.outCh >= 3) snprintf(chs, sizeof chs, " %d.1", ci.outCh - 1); else if (ci.outCh > 0) snprintf(chs, sizeof chs, " %d.0", ci.outCh);
       snprintf(P.dts.outDesc, sizeof P.dts.outDesc, "%s%s", fc, *fc ? chs : ""); } /* (what the TV gets: "AC3 5.1") */
     double at = P.live && video_has_media() ? video_time() : P.dts.convAt; if (at < 1) at = P.startAt;
     P.live = 0; P.liveT0 = 0; P.didResume = 0; P.startAt = at > 1 ? at : P.startAt; P.curAud = -1; P.infoKey[0] = 0;
@@ -1315,6 +1483,7 @@ static void build_btns(void) {
   if (!P.isTrailer && !live_title()) { B("beg", "restart", T("Play from the beginning"), 0); P.btns[i - 1].nx = 1; } /* films and episodes alike (a broadcast has no beginning) */
   P.nL = i;
   if (!P.isTrailer && episodic() && P.videos && cJSON_GetArraySize(P.videos)) B("eps", "p_eps", T("Episodes"), 0);
+  if (!P.isTrailer && !live_title()) B("info", "info", T("Info & Cast"), 0); /* X-Ray: episode info & cast */
   if (!P.isTrailer && !live_title()) B("src", "p_src", T("Sources"), 0); /* (a channel: the working stream is found for it) */
   if (P.isTrailer) { if (trSubsN) B("cc", "p_subs", T("Subtitles"), 0); } /* a trailer's captions: one press on, one off */
   else if (!live_title()) B("subs", "p_subs", T("Subtitles"), 0); /* (a live channel: none to choose) */
@@ -1372,7 +1541,8 @@ static double seekStartAt; static Tween seekK; static double stripT = -1, stripF
 static void seek_by(int dir) {
   if (live_bcast()) return; /* a broadcast: no moving in it (its window is the TV's, not ours) */
   double d = dur(); if (d <= 0) return; double n = now_(); int step = atoi(store_get("seekStep", "10")); if (!step) step = 10;
-  P.rep = (n - P.lastKeyAt < 0.4 && dir == P.seekDir) ? P.rep + 1 : 0; P.lastKeyAt = n; P.seekDir = dir; step *= P.rep < 4 ? 1 : P.rep < 10 ? 3 : 6;
+  P.rep = (n - P.lastKeyAt < 0.4 && dir == P.seekDir) ? P.rep + 1 : 0; P.lastKeyAt = n; P.seekDir = dir;
+  { int ls = atoi(store_get("seekLongStep", "0")); if (P.rep >= 4 && ls > 0) step = ls; else step *= P.rep < 4 ? 1 : P.rep < 10 ? 3 : 6; } /* (#4: custom long-press seek step) */
   if (P.seekT < 0) seekStartAt = n; /* (a new scrub: the previews' progress shows a moment) */
   double base = P.seekT >= 0 ? P.seekT : video_time(); P.seekT = base + dir * step; if (P.seekT < 0) P.seekT = 0; if (P.seekT > d - 1) P.seekT = d - 1; P.seekScrub = 1;
   if (chapters_on()) { double mg = step * 0.45 < 8 ? step * 0.45 : 8; for (int i = 1; i < P.nchap; i++) { double c = P.chap[i].s; if (fabs(c - P.seekT) <= mg && (dir > 0 ? c > base : c < base)) { P.seekT = c; break; } } } /* close to a chapter's start: on it */
@@ -1398,7 +1568,7 @@ static void cancel_seek(void) { P.seekT = -1; P.skm = 0; P.skOn = 0; P.seekTxtUn
    with cinema bars baked in loses them; any other shape is cropped further). Chosen per title (a show keeps it from
    episode to episode), else the default from Settings ---- */
 static void aspect_key(char *k, size_t cap) { snprintf(k, cap, "aspect_%.*s", (int)strcspn(P.id, ":"), P.id); }
-static void aspect_load(void) { char k[96]; aspect_key(k, sizeof k); const char *a = store_get(k, ""); if (!*a) a = store_get("aspectMode", "fit"); snprintf(P.aspect, sizeof P.aspect, "%s", strcmp(a, "stretch") ? a : "fit"); }
+static void aspect_load(void) { char k[96]; aspect_key(k, sizeof k); const char *a = store_get(k, ""); if (!*a) a = js_str(show_pref(), "asp", ""); if (!*a) a = store_get("aspectMode", "fit"); snprintf(P.aspect, sizeof P.aspect, "%s", strcmp(a, "stretch") ? a : "fit"); }
 /* the web sizes the picture's box (Fill / Zoom go past the screen); a TV's plane blanks for a rectangle that leaves
    the screen, so the part of that box on the screen is shown as a crop of the frame instead */
 void player_reapply_window(void);
@@ -1422,12 +1592,12 @@ static const float SPEEDS[6] = { 0.5f, 0.75f, 1, 1.25f, 1.5f, 2 };
 static float plRate = 1;
 static int speed_idx(void) { for (int k = 0; k < 6; k++) if (fabsf(SPEEDS[k] - plRate) < 0.01f) return k; return 2; }
 static void speed_face(char *o, size_t cap) { snprintf(o, cap, "%g\xc3\x97", plRate); }
-static void next_speed(void) { plRate = SPEEDS[(speed_idx() + 1) % 6]; video_set_rate(plRate); }
+static void next_speed(void) { plRate = SPEEDS[(speed_idx() + 1) % 6]; video_set_rate(plRate); if (show_prefs_on()) { char sb[16]; snprintf(sb, sizeof sb, "%.2f", plRate); show_pref_put("spd", fabsf(plRate - 1.0f) < 0.01f ? NULL : sb); } }
 static void speed_tick(void) { if (video_rate_refused() && plRate != 1) { plRate = 1; toast(T("This TV can\u2019t change the speed of this video"), 3000, NULL); } } /* (the TV said no: 1x, and the button says so) */
 static void next_aspect(void) {
   static const char *A[3] = { "fit", "fill", "zoom" }; static const char *N[3] = { "Original", "Fill the screen", "Zoom" }; int i = 0; for (int k = 0; k < 3; k++) if (!strcmp(A[k], P.aspect)) i = k;
   int n = (i + 1) % 3; char key[96]; aspect_key(key, sizeof key);
-  snprintf(P.aspect, sizeof P.aspect, "%s", A[n]); store_set(key, P.aspect); apply_aspect();
+  snprintf(P.aspect, sizeof P.aspect, "%s", A[n]); store_set(key, P.aspect); if (show_prefs_on()) show_pref_put("asp", !strcmp(P.aspect, store_get("aspectMode", "fit")) ? NULL : P.aspect); apply_aspect();
   /* paused: the TV shows the new size with its next frame, when play resumes (asking for the same frame again was a
      seek: the stream buffered, a trailer jumped back) */
   int b = btn_index("asp"); if (b >= 0) { snprintf(P.btns[b].lb, 48, "%s", T(N[n])); P.btns[b].lw = text_width(P.btns[b].lb, 24, 700, 0) + 22; } /* the button names the mode it is in */
@@ -1459,6 +1629,166 @@ static void prompt_go(int i) {
   else if (!strcmp(id, "coll")) { mark_watched(); save_progress(1); closeColl = 1; close_player(0, 0); } /* the next film: its page, its streams open */
   else go_next();
 }
+static int bingeCount; /* (v1.2.3: consecutive auto-played episodes for Binge Marathon Limit) */
+static double next_countdown_sec(void) { /* (v1.2.3: configurable Next Episode countdown; 0 = manual only) */
+  int v = atoi(store_get("nextCountdown", "10"));
+  return (v == 0 || v == 3 || v == 5 || v == 10 || v == 15) ? (double)v : 10.0;
+}
+static int binge_limit_hit(void) {
+  int lim = atoi(store_get("bingeLimit", "0"));
+  return lim > 0 && bingeCount >= lim;
+}
+static void scene_bookmark_act(void) { /* (v1.2.3: save or jump to per-title scene bookmark) */
+  if (live_bcast() || dur() <= 0 || !P.id[0]) return;
+  unsigned h = 2166136261u;
+  for (const char *p = P.vid[0] ? P.vid : P.id; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+  char k[32]; snprintf(k, sizeof k, "bm_%08x", h);
+  static double lastJumpAt;
+  double cur = video_time(), saved = atof(store_get(k, "-1"));
+  if (saved >= 0 && saved < dur() && fabs(cur - saved) > 5.0 && now_() - lastJumpAt > 3.0) {
+    lastJumpAt = now_(); video_seek(saved);
+    char ft[24], msg[96]; fmt_time(saved, ft, sizeof ft);
+    snprintf(msg, sizeof msg, "%s: %s", T("Jumped to bookmark"), ft);
+    toast(msg, 2000, NULL);
+  } else {
+    char v[24], ft[24], msg[96]; snprintf(v, sizeof v, "%.1f", cur); store_set(k, v);
+    fmt_time(cur, ft, sizeof ft);
+    snprintf(msg, sizeof msg, "%s: %s", T("Bookmark saved"), ft);
+    toast(msg, 2000, NULL);
+  }
+}
+static void oled_dim_cycle(void) { /* (v1.2.3: cycle Night Mode / OLED dimmer) */
+  static const char *const V[4] = { "0", "15", "30", "45" };
+  const char *cur = store_get("oledDim", "0"); int i = 0;
+  for (int k = 0; k < 4; k++) if (!strcmp(cur, V[k])) { i = k; break; }
+  i = (i + 1) % 4; store_set("oledDim", V[i]);
+  char msg[64];
+  if (i == 0) snprintf(msg, sizeof msg, "%s", T("Night dimmer off"));
+  else snprintf(msg, sizeof msg, "%s: %s%%", T("Night dimmer"), V[i]);
+  toast(msg, 1800, NULL);
+}
+static void warm_night_cycle(void) { /* (v1.2.10: cycle Warm night blue-light filter) */
+  static const char *const V[3] = { "off", "warm", "candle" };
+  static const char *const LB[3] = { "Warm night filter off", "Warm night filter: Warm", "Warm night filter: Candle" };
+  const char *cur = store_get("warmNight", "off"); int i = 0;
+  for (int k = 0; k < 3; k++) if (!strcmp(cur, V[k])) { i = k; break; }
+  i = (i + 1) % 3; store_set("warmNight", V[i]);
+  toast(T(LB[i]), 1800, NULL);
+}
+static double abA = -1, abB = -1, abLastSeek = 0;
+static void ab_loop_reset(void) { abA = -1; abB = -1; abLastSeek = 0; }
+static void ab_loop_toggle(void) {
+  if (live_bcast() || dur() <= 0) return;
+  double cur = video_time();
+  if (abA < 0) {
+    abA = cur; abB = -1;
+    char ft[24], msg[96]; fmt_time(abA, ft, sizeof ft);
+    snprintf(msg, sizeof msg, "%s: A = %s", T("A-B loop"), ft);
+    toast(msg, 2000, NULL);
+  } else if (abB < 0) {
+    if (cur <= abA + 0.5) {
+      if (abA - cur > 0.5) { abB = abA; abA = cur; }
+      else { abB = abA + 2.0; if (abB > dur() - 0.5) abB = dur() - 0.5; }
+    } else abB = cur;
+    abLastSeek = now_(); video_seek(abA);
+    char fa[24], fb[24], msg[120]; fmt_time(abA, fa, sizeof fa); fmt_time(abB, fb, sizeof fb);
+    snprintf(msg, sizeof msg, "%s: %s \xe2\x80\x93 %s", T("A-B loop"), fa, fb);
+    toast(msg, 2200, NULL);
+  } else {
+    ab_loop_reset();
+    toast(T("A-B loop cleared"), 1800, NULL);
+  }
+}
+static void sub_jump_prev(void) { /* (v1.2.10: jump to previous subtitle cue, fallback -5s) */
+  if (live_bcast() || dur() <= 0) return;
+  double cur = video_time(), off = P.subDelay + P.audDelay, best = -1;
+  if (P.ncues > 0 && strncmp(P.curSub, "emb", 3)) {
+    double target = cur - off - 0.85;
+    for (int i = P.ncues - 1; i >= 0; i--) {
+      if (P.cues[i].s <= target) { best = P.cues[i].s + off - 0.12; break; }
+    }
+  }
+  if (best >= 0) {
+    if (best < 0) best = 0;
+    video_seek(best);
+    char ft[24], msg[96]; fmt_time(best, ft, sizeof ft);
+    snprintf(msg, sizeof msg, "%s (%s)", T("Previous subtitle line"), ft);
+    toast(msg, 1700, NULL);
+  } else {
+    double to = cur - 5.0; if (to < 0) to = 0;
+    video_seek(to);
+    toast(T("Previous subtitle line (-5 s)"), 1700, NULL);
+  }
+}
+/* (v1.2.10: clean HI / SDH subtitle tags like [music], (sighs), music notes, and ALL-CAPS speaker prefixes) */
+static size_t strip_hi_text(const char *in, char *out, size_t cap) {
+  if (!in || !out || cap < 2) { if (out && cap) out[0] = 0; return 0; }
+  char tmp[4096]; size_t ti = 0;
+  for (const char *p = in; *p && ti + 1 < sizeof tmp; ) {
+    if (*p == '[' || *p == '(') {
+      char close = *p == '[' ? ']' : ')';
+      const char *q = strchr(p + 1, close);
+      if (q && (size_t)(q - p) < 160) { p = q + 1; continue; }
+    }
+    if ((unsigned char)p[0] == 0xe2 && (unsigned char)p[1] == 0x99 && ((unsigned char)p[2] == 0xaa || (unsigned char)p[2] == 0xab || (unsigned char)p[2] == 0xac)) {
+      p += 3; continue; /* strip musical note symbols */
+    }
+    tmp[ti++] = *p++;
+  }
+  tmp[ti] = 0;
+  /* if original line started with a musical note, drop that music-only line completely */
+  char *dst = out; size_t left = cap - 1; int nlines = 0;
+  const char *op = in, *tp = tmp;
+  while (*tp) {
+    const char *oe = strchr(op, '\n'); size_t olen = oe ? (size_t)(oe - op) : strlen(op);
+    const char *te = strchr(tp, '\n'); size_t tlen = te ? (size_t)(te - tp) : strlen(tp);
+    int musicLine = 0;
+    { const char *s = op, *se = op + olen;
+      while (s < se && (*s == ' ' || *s == '\t' || *s == '-')) s++;
+      if (s + 2 < se && (unsigned char)s[0] == 0xe2 && (unsigned char)s[1] == 0x99 && ((unsigned char)s[2] == 0xaa || (unsigned char)s[2] == 0xab || (unsigned char)s[2] == 0xac)) musicLine = 1; }
+    if (!musicLine) {
+      char line[1024]; size_t ll = tlen < sizeof line - 1 ? tlen : sizeof line - 1;
+      memcpy(line, tp, ll); line[ll] = 0;
+      /* trim leading spaces & note optional dialogue dash */
+      char *s = line; while (*s == ' ' || *s == '\t') s++;
+      int hasDash = 0;
+      if (s[0] == '-' && (s[1] == ' ' || (s[1] >= 'A' && s[1] <= 'Z'))) { hasDash = 1; s++; while (*s == ' ' || *s == '\t') s++; }
+      /* strip ALL-CAPS speaker prefix e.g. "JOHN:", "DR. SMITH:", "MAN 1:" */
+      const char *colon = strchr(s, ':');
+      if (colon && colon > s && (size_t)(colon - s) <= 28 && (colon[1] == ' ' || colon[1] == '\t' || colon[1] == 0)) {
+        int upper = 0, ok = 1;
+        for (const char *c = s; c < colon; c++) {
+          unsigned char ch = (unsigned char)*c;
+          if (ch >= 'A' && ch <= 'Z') upper++;
+          else if ((ch >= '0' && ch <= '9') || ch == ' ' || ch == '.' || ch == '\'' || ch == '-' || ch == '#' || ch == '&') ;
+          else { ok = 0; break; }
+        }
+        if (ok && upper >= 2) { s = (char *)(colon + 1); while (*s == ' ' || *s == '\t') s++; }
+      }
+      /* collapse spaces & trim trailing whitespace */
+      char cl[1024]; size_t cln = 0; int sp = 0;
+      if (hasDash && *s) { cl[cln++] = '-'; cl[cln++] = ' '; }
+      for (; *s && cln + 1 < sizeof cl; s++) {
+        if (*s == ' ' || *s == '\t' || *s == '\r') { if (cln && !sp) { cl[cln++] = ' '; sp = 1; } }
+        else { cl[cln++] = *s; sp = 0; }
+      }
+      while (cln > 0 && cl[cln - 1] == ' ') cln--;
+      cl[cln] = 0;
+      /* skip lines with no visible alphanumeric/UTF-8 text left (e.g. lone "-") */
+      int hasWord = 0;
+      for (size_t k = 0; k < cln; k++) { unsigned char ch = (unsigned char)cl[k]; if (ch >= 0x80 || isalnum(ch)) { hasWord = 1; break; } }
+      if (hasWord && cln > 0) {
+        if (nlines && left > 0) { *dst++ = '\n'; left--; }
+        size_t cp = cln < left ? cln : left;
+        memcpy(dst, cl, cp); dst += cp; left -= cp; nlines++;
+      }
+    }
+    op = oe ? oe + 1 : op + olen;
+    tp = te ? te + 1 : tp + tlen;
+  }
+  *dst = 0;
+  return (size_t)(dst - out);
+}
 static void check_prompt(void) {
   double d = dur(); if (d <= 0 || P.seekT >= 0) return; double t = video_time(); int want = 0, big = 0;
   int skipOn = strcmp(skip_mode(), "off") != 0; /* Off: no intro / recap button at all (the next episode's card stays) */
@@ -1472,7 +1802,11 @@ static void check_prompt(void) {
     if (!paused() && !strcmp(skip_mode(), "auto")) { double e = want == 1 ? P.intro.e : P.recap.e, dd = e - t - 1; P.prompt.autoN = 1; P.prompt.t0 = now_(); P.prompt.adur = dd < 2.5 ? 2.5 : dd > 6 ? 6 : dd; } }
   else if (want == 3) { P.prompt.nmk = 0; P.prompt.b[0].id = "credits"; { int o = P.prompt.nmk; snprintf(P.prompt.b[o].lb, 48, "%s", T("Watch credits")); P.prompt.b[o].main = 0; P.prompt.b[o + 1].id = P.next.has ? "next" : P.coll.has ? "coll" : "sim"; snprintf(P.prompt.b[o + 1].lb, 48, "%s", P.next.has ? T("Next episode") : P.coll.has ? T("Next film") : T("Something similar")); P.prompt.b[o + 1].main = 1; P.prompt.nbtn = o + 2; }
     /* credits + autoplay on: "Next episode" fills up and plays by itself unless you pick something */
-    if (P.next.has && strcmp(store_get("bingeWatch", "true"), "false") && strcmp(store_get("enableNextVideo", "true"), "false")) { P.prompt.autoN = 1; P.prompt.t0 = now_(); P.prompt.adur = 10; } }
+    double ncd = next_countdown_sec();
+    if (P.next.has && ncd > 0 && strcmp(store_get("bingeWatch", "true"), "false") && strcmp(store_get("enableNextVideo", "true"), "false")) {
+      if (binge_limit_hit()) { toast(T("Still watching? Press OK for next episode"), 3500, NULL); }
+      else if (tmdb_stingers(P.type, P.id) > 0) { /* #2 Post-Credit Scene Alert: hold auto-advance so extra scene is not skipped */ }
+      else { P.prompt.autoN = 1; P.prompt.t0 = now_(); P.prompt.adur = ncd; } } }
   P.prompt.idx = P.prompt.nbtn ? P.prompt.nbtn - 1 : 0;
   if (want && big && P.mode == 0) P.mode = 3; /* the credits card takes the focus */
   if (!want && P.mode == 3) P.mode = 0;
@@ -1662,7 +1996,7 @@ static int src_on(const Stream *s) { char info[700]; sb_stream_info(s, info, siz
 /* the best fit for this TV among everything that came (the same pick as Play's) */
 static void src_best(void) { const Stream *all[600]; int gi[600], ii[600], n = 0;
   for (int g = 0; g < P.srcs.ng; g++) for (int i = 0; i < P.srcs.g[g].n && n < 600; i++) if (P.srcs.g[g].items[i].url[0]) { all[n] = &P.srcs.g[g].items[i]; gi[n] = g; ii[n] = i; n++; }
-  P.srcs.bg = P.srcs.bi = -1; if (!n) return; BestRate br; const Stream *b = best_pick(all, n, best_dur(P.meta, P.type), NULL, -1, &br);
+  P.srcs.bg = P.srcs.bi = -1; if (!n) return; BestRate br; best_set_show_ctx(!strcmp(P.type, "series") ? P.id : NULL); const Stream *b = best_pick(all, n, best_dur(P.meta, P.type), NULL, -1, &br); best_set_show_ctx(NULL);
   for (int k = 0; k < n; k++) if (all[k] == b) { P.srcs.bg = gi[k]; P.srcs.bi = ii[k]; break; } }
 static void on_src_part(StreamGroup *g, int gi, void *ud) { (void)gi; int k = P.open ? src_find((unsigned)(uintptr_t)ud) : -1; if (k < 0) { free(g->items); return; } /* a list for a tray since closed: dropped */
   free(P.srcs.g[k].items); free(P.srcs.g[k].f); P.srcs.g[k].items = g->items; P.srcs.g[k].n = g->n; P.srcs.g[k].nf = 0; P.srcs.g[k].f = calloc(g->n ? g->n : 1, sizeof(BestFacts)); /* the list is ours now; its streams are read a few a frame (src_tick) */
@@ -1747,6 +2081,32 @@ static int ep_unaired(const cJSON *e) { const char *rel = js_str(e, "released", 
 #define STUDIO_TAB 1 /* a TV (and a computer): Player Studio its own tab, last */
 #endif
 static int studio_tab_on(void) { int k = P.tray.kind < 0 ? -P.tray.kind : P.tray.kind; return STUDIO_TAB && k == 4 && !P.isTrailer && P.tray.ntabs > 1 && P.tray.tab == P.tray.ntabs - 1; } /* (the subtitles tray on its Player Studio tab) */
+/* (#162: filter subtitle tray to chosen languages; "all" = no filter, "def" = default lang, "def+eng" = default + English, or comma-separated codes e.g. "eng,fre,gre") */
+static int sub_tray_lang_ok(const char *lang) {
+  const char *f = store_get("subsTrayFilter", "all");
+  if (!f || !*f || !strcmp(f, "all")) return 1;
+  if (!lang || !*lang) return 0;
+  if (!strcmp(f, "def")) { const char *w = want_sub(); return *w ? lang_match(lang, w) : 1; }
+  if (!strcmp(f, "def+eng")) { const char *w = want_sub(); return (*w && lang_match(lang, w)) || lang_match(lang, "eng"); }
+  const char *p = f;
+  while (*p) {
+    while (*p == ' ' || *p == ',') p++;
+    if (!*p) break;
+    const char *e = p; while (*e && *e != ',' && *e != ' ') e++;
+    char tok[24]; size_t n = (size_t)(e - p); if (n >= sizeof tok) n = sizeof tok - 1;
+    memcpy(tok, p, n); tok[n] = 0;
+    if (lang_match(lang, tok)) return 1;
+    p = e;
+  }
+  return 0;
+}
+static void tray_add_aud_delay(void) { /* (#3 / v1.2.3: Audio lip-sync delay controls in both normal & DTS-converted Audio trays) */
+  int ms = (int)lround(P.audDelay * 1000.0); char lb[64];
+  snprintf(lb, sizeof lb, "%s: %+d ms", T("Audio delay"), ms);
+  TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
+  if (x) { x->i = 2001; snprintf(x->lb, 200, "%s", lb); snprintf(x->sub, 120, "%s", T("OK: +50 ms (cycles -500..+500)")); }
+  if (ms != 0) { TItem *r = add_item(P.tray.row, &P.tray.n, MAXROW, 4); if (r) { r->i = 2000; snprintf(r->lb, 200, "%s", T("Reset audio delay")); } }
+}
 static void tray_data(void) {
   struct { int kind; } t = { P.tray.kind }; P.tray.ntabs = 0; P.tray.n = 0; cols_clear(); P.tray.title[0] = 0;
   if (t.kind == 4) { /* subtitles: four columns; with subtitles addons installed (or subtitles the stream carried), a second tab lists theirs by language */
@@ -1765,17 +2125,23 @@ static void tray_data(void) {
     else if (!addonsTab) {
       snprintf(c1->title, 64, "%s", P.isTrailer ? T("Subtitles") : T("In the file")); snprintf(c2->title, 64, "%s", P.isTrailer ? T("Languages") : "OpenSubtitles");
       x = col_add(c1, 4); snprintf(x->lb, 200, "%s", T("Off")); x->on = !strcmp(P.curSub, "off"); snprintf(x->u, 1024, "off");
-      if (!P.isTrailer) { if (!P.embKnown && !P.nEmb) { col_add(c1, 1); col_add(c1, 1); } /* the file's head is still being read */ else if (!P.nEmb) { x = col_add(c1, 0); snprintf(x->lb, 200, "%s", T("None in this file")); } else for (int i = 0; i < P.nEmb; i++) { x = col_add(c1, 4); emb_label(i, x->lb, 200); sub_tag_emb(i, x->tag, sizeof x->tag); x->i = P.emb[i].idx; if (i < 16 && embKind[i] == 3 && P.dts.conv && !pics_ours(i)) x->grey = 1; /* (converted here: that stream carries no subtitle track for the TV to draw) */ char k[16]; snprintf(k, sizeof k, "emb:%d", P.emb[i].idx); x->on = !strcmp(P.curSub, k); x->spin = x->on && SL.wait; snprintf(x->u, 1024, "%s", k); } }
+      if (!P.isTrailer && !strncmp(P.curSub, "ext:", 4)) {
+        x = col_add(c1, 4); x->tool = 1; x->spin = SY.phase > 0;
+        snprintf(x->lb, 200, "%s", T("Auto-sync"));
+        snprintf(x->sub, 120, "%s", SY.st[0] ? SY.st : T("Line up with audio"));
+        snprintf(x->u, 1024, "sync");
+      }
+      if (!P.isTrailer) { if (!P.embKnown && !P.nEmb) { col_add(c1, 1); col_add(c1, 1); } /* the file's head is still being read */ else if (!P.nEmb) { x = col_add(c1, 0); snprintf(x->lb, 200, "%s", T("None in this file")); } else { int kept = 0; for (int i = 0; i < P.nEmb; i++) { char k[16]; snprintf(k, sizeof k, "emb:%d", P.emb[i].idx); int isOn = !strcmp(P.curSub, k); if (!isOn && !sub_tray_lang_ok(P.emb[i].lang)) continue; kept++; x = col_add(c1, 4); emb_label(i, x->lb, 200); sub_tag_emb(i, x->tag, sizeof x->tag); x->i = P.emb[i].idx; if (i < 16 && embKind[i] == 3 && P.dts.conv && !pics_ours(i)) x->grey = 1; /* (converted here: that stream carries no subtitle track for the TV to draw) */ x->on = isOn; x->spin = x->on && SL.wait; snprintf(x->u, 1024, "%s", k); } if (!kept) { x = col_add(c1, 0); snprintf(x->lb, 200, "%s", T("None found")); } } }
       /* the built-in OpenSubtitles list (the addons' are in their own tab) */
       int onExt = sub_row(1, P.ext, P.nExt);
-      for (int i = 0; i < P.nExt; i++) { int same = 0; for (int j = 0; j < P.nExt; j++) if (!strcmp(P.ext[j].lang, P.ext[i].lang)) same++; x = col_add(c2, 4); sub_tag_url(P.ext[i].url, x->tag, sizeof x->tag); if (same > 1) snprintf(x->lb, 200, "%s %d", T(P.ext[i].name), P.ext[i].n); /* the page's two spaces show as one */ else snprintf(x->lb, 200, "%s", T(P.ext[i].name)); tag_forced(x->lb, 200, P.ext[i].forced); x->on = i == onExt; x->spin = x->on && SL.wait; x->ls = 1; x->i = i; snprintf(x->u, 1024, "%s", P.ext[i].url); }
+      for (int i = 0; i < P.nExt; i++) { if (i != onExt && !sub_tray_lang_ok(P.ext[i].lang)) continue; int same = 0; for (int j = 0; j < P.nExt; j++) if (!strcmp(P.ext[j].lang, P.ext[i].lang)) same++; x = col_add(c2, 4); sub_tag_url(P.ext[i].url, x->tag, sizeof x->tag); if (same > 1) snprintf(x->lb, 200, "%s %d", T(P.ext[i].name), P.ext[i].n); /* the page's two spaces show as one */ else snprintf(x->lb, 200, "%s", T(P.ext[i].name)); tag_forced(x->lb, 200, P.ext[i].forced); x->on = i == onExt; x->spin = x->on && SL.wait; x->ls = 1; x->i = i; snprintf(x->u, 1024, "%s", P.ext[i].url); }
       if (!c2->n) { if (P.extLoading && !P.isTrailer) { col_add(c2, 1); col_add(c2, 1); col_add(c2, 1); } else { x = col_add(c2, 0); snprintf(x->lb, 200, "%s", T("None found")); } }
     } else {
       /* the addons' tab: their languages (the one you read first, then by name), and the chosen language's subtitles
          from every addon, each with its addon's name */
       const char *w = want_sub(); char keys[64][24], names[64][64], onKey[24] = ""; int cnt[64], nk = 0, onAdx = sub_row(2, P.adx, P.nAdx);
       if (onAdx >= 0) subs_lang_canon(P.adx[onAdx].lang, onKey, sizeof onKey);
-      for (int i = 0; i < P.nAdx; i++) { const SubEntry *e = &P.adx[i]; char k[24]; subs_lang_canon(e->lang, k, sizeof k); int f = -1; for (int q = 0; q < nk; q++) if (!strcmp(keys[q], k)) f = q;
+      for (int i = 0; i < P.nAdx; i++) { const SubEntry *e = &P.adx[i]; char k[24]; subs_lang_canon(e->lang, k, sizeof k); if (!(onKey[0] && !strcmp(onKey, k)) && !sub_tray_lang_ok(e->lang)) continue; int f = -1; for (int q = 0; q < nk; q++) if (!strcmp(keys[q], k)) f = q;
         if (f < 0 && nk < 64) { f = nk++; snprintf(keys[f], 24, "%s", k); snprintf(names[f], 64, "%s", T(e->name)); cnt[f] = 0; } if (f >= 0) cnt[f]++; }
       for (int a = 1; a < nk; a++) for (int b = a; b > 0; b--) { int pa = lang_match(keys[b - 1], w), pb = lang_match(keys[b], w); if (pb > pa || (pb == pa && strcasecmp(names[b - 1], names[b]) > 0)) { char t1[24], t2[64]; int tc = cnt[b]; snprintf(t1, 24, "%s", keys[b]); snprintf(t2, 64, "%s", names[b]); snprintf(keys[b], 24, "%s", keys[b - 1]); snprintf(names[b], 64, "%s", names[b - 1]); cnt[b] = cnt[b - 1]; snprintf(keys[b - 1], 24, "%s", t1); snprintf(names[b - 1], 64, "%s", t2); cnt[b - 1] = tc; } else break; }
       int have = 0; for (int q = 0; q < nk; q++) if (!strcmp(keys[q], P.subLang)) have = 1;
@@ -1806,11 +2172,14 @@ static void tray_data(void) {
     x = col_add(cs, 4); x->tool = 1; snprintf(x->lb, 200, "%s", T("Background")); snprintf(x->u, 1024, "bg"); (void)ci;
     x = col_add(cs, 4); x->tool = 1; snprintf(x->lb, 200, "%s", T("Brightness")); snprintf(x->vl, 48, "%s%%", SUB_BRIGHT[bright_idx()]); snprintf(x->u, 1024, "bright");
     x = col_add(cs, 4); x->tool = 1; snprintf(x->lb, 200, "%s", T("Position")); snprintf(x->vl, 48, "%d%%", pos_pct()); snprintf(x->u, 1024, "pos");
+    { static const char *const AN[4] = { "Auto", "Center", "Left", "Right" }; x = col_add(cs, 4); x->tool = 1; snprintf(x->lb, 200, "%s", T("Alignment")); snprintf(x->vl, 48, "%s", T(AN[align_idx()])); snprintf(x->u, 1024, "align"); } /* (#127) */
     if (styleTab && !STUDIO_TAB) { x = col_add(cs, 4); x->tool = 1; snprintf(x->lb, 200, "%s", T("Customise")); snprintf(x->u, 1024, "studio"); } /* (a phone: its studio at the end of Style, as before) */
     { int sc = P.isTrailer ? 0 : player_sub_scope(); /* what the subtitles shown can't take: greyed, one line why (styled lines keep their colours and boxes; pictures, or lines the TV draws, take nothing) */
       if (sc) { for (int i = 0; i < cs->n; i++) { TItem *y = &cs->items[i]; if (y->tool && strcmp(y->u, "studio") && (strcmp(y->u, "assstyle") || sc == 2) && (sc == 2 || !strcmp(y->u, "color") || !strcmp(y->u, "bg") || !strcmp(y->u, "font") || !strcmp(y->u, "fontar"))) y->grey = 1; }
         x = col_add(cs, 0); snprintf(x->lb, 200, "%s", sc == 2 ? (sub_pictures() ? T("These subtitles are pictures: their look can\xe2\x80\x99t be changed.") : T("The TV draws these subtitles: their look can\xe2\x80\x99t be changed.")) : T("Styled subtitles keep their own fonts, colours and background.")); } }
-    if (!P.isTrailer && !strncmp(P.curSub, "ext:", 4)) { x = col_add(cd, 4); x->tool = 1; snprintf(x->lb, 200, "%s", T("Auto-sync")); snprintf(x->sub, 120, "%s", SY.st); snprintf(x->u, 1024, "sync"); } /* a downloaded subtitle: lined up with the file's own */
+    if (!P.isTrailer && !strncmp(P.curSub, "ext:", 4)) { x = col_add(cd, 4); x->tool = 1; x->spin = SY.phase > 0; snprintf(x->lb, 200, "%s", T("Auto-sync")); snprintf(x->sub, 120, "%s", SY.st[0] ? SY.st : T("Line up with audio")); snprintf(x->u, 1024, "sync");
+      if (sync_has_saved()) { x = col_add(cd, 4); x->tool = 1; snprintf(x->lb, 200, "%s", T("Reset saved sync")); snprintf(x->u, 1024, "syncreset"); } } /* a downloaded subtitle: lined up with the file's own */
+    if (!P.isTrailer) { x = col_add(cd, 4); x->tool = 1; snprintf(x->lb, 200, "%s", T("Auto-sync on pick")); snprintf(x->vl, 48, "%s", strcmp(store_get("subsAutoSync", "true"), "false") ? T("On") : T("Off")); snprintf(x->u, 1024, "autosync"); }
     x = col_add(cd, 4); x->tool = 1; snprintf(x->lb, 200, "%s", T("Adjust")); snprintf(x->sub, 120, "%s", T("While you watch")); snprintf(x->u, 1024, "dlyopen"); /* the small card at the top: the film stays in view */
     x = col_add(cd, 4); x->tool = 1; x->d = 0; snprintf(x->lb, 200, "%s", T("Reset")); snprintf(x->u, 1024, "dly"); }
     if (P.isTrailer) { /* one list: Off + the languages */ TCol *m = c1; for (int i = 0; i < c2->n; i++) if (c2->items[i].k == 4) { TItem *y = col_add(m, 4); *y = c2->items[i]; } free(c2->items); P.tray.cols[1] = P.tray.cols[2]; P.tray.cols[2] = P.tray.cols[3]; memset(&P.tray.cols[3], 0, sizeof P.tray.cols[3]); P.tray.ncols = 3; }
@@ -1825,12 +2194,14 @@ static void tray_data(void) {
       else snprintf(x->sub, 120, "%s", ma[i].channels >= 6 ? T("Dolby Digital 5.1 (converted)") : T("Dolby Digital 2.0 (converted)"));
       x->i = 1000 + i; x->on = i == on; }
     if (!P.tray.n) { TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4); snprintf(x->lb, 200, "%s", T("Dolby Digital 5.1 (converted)")); x->i = 1000 + on; x->on = 1; }
+    tray_add_aud_delay();
   } else if (t.kind == 3) { snprintf(P.tray.title, 300, "%s", T("Audio")); VidTrack ts[16]; int n = aud_list(ts, 16); int sel = P.curAud >= 0 ? P.curAud : video_audio_current();
     /* the language is the name; the format (AC3 5.1, EAC3 Atmos...) the line under it */
     for (int i = 0; i < n; i++) { TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4); const char *ln = lang_name(ts[i].lang);
       if (*ln) snprintf(x->lb, 200, "%s", ln); else if (ts[i].lang[0]) snprintf(x->lb, 200, "%s", ts[i].lang); else { char k[8]; snprintf(k, sizeof k, "%d", i + 1); snprintf(x->lb, 200, "%s %s", T("Audio"), k); }
       if (ts[i].name[0] && strcmp(ts[i].name, x->lb)) snprintf(x->sub, 120, "%s", ts[i].name); x->i = ts[i].idx; x->on = ts[i].idx == sel; }
     if (!n) { TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 0); snprintf(x->lb, 200, "%s", T("None")); }
+    tray_add_aud_delay();
   } else if (t.kind == 6) { snprintf(P.tray.title, 300, "%s", T("Channels")); /* the line-up: a card each, the one playing marked */
     for (int i = 0; i < live_lineup_n() && P.tray.n < MAXROW; i++) { const LiveCh *c = live_lineup_item(i); TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 2);
       snprintf(x->lb, 200, "%s", c->name); snprintf(x->th, 512, "%s", c->poster); x->i = i; x->on = !strcmp(c->id, P.id); }
@@ -1912,13 +2283,17 @@ static void choose(TItem *it) {
   if (it->k == 4 && P.tray.kind == 4) {
     if (!strncmp(it->u, "lang:", 5)) { snprintf(P.subLang, sizeof P.subLang, "%s", it->u + 5); render_tray(0); if (P.tray.ncols > 1) { int r = first_on(P.tray.cols[1].items, P.tray.cols[1].n); if (r >= 0) { P.tray.c = 1; P.tray.r[1] = r; } } } /* its subtitles: the focus goes over */
     else if (it->tool && !strcmp(it->u, "assstyle")) { int on = strcmp(store_get("subsAssStyle", "styled"), "plain") != 0; store_set("subsAssStyle", on ? "plain" : "styled"); sound_play(SND_TOGGLE); fprintf(stderr, "[subs] styled %s (the tray)\n", on ? "off" : "on"); refresh_tray(4); } /* (ass_sync takes it on the next frame: styled tried again, the lines kept as read) */
-    else if (!strcmp(it->u, "off")) { subs_off(); show_pref_sub(); } else if (!strncmp(it->u, "emb:", 4)) { set_emb_sub(it->i); show_pref_sub(); } else if (it->tool && !strcmp(it->u, "studio")) { pstudio_open_film(); return; } else if (it->tool) { if (strcmp(it->u, "sync")) { TM.vkC = P.tray.c; snprintf(TM.vkU, sizeof TM.vkU, "%s", it->u); mo_set(&TM.vkA, 0); mo_to(&TM.vkA, 1, .2f, C_OUT, 0); } if (!strcmp(it->u, "sync")) sync_run(); else if (!strcmp(it->u, "dlyopen")) { dly_open(); return; } else if (!strcmp(it->u, "pos")) { pos_open(); return; } else if (!strcmp(it->u, "size") || !strcmp(it->u, "color") || !strcmp(it->u, "bg") || !strcmp(it->u, "bright") || !strcmp(it->u, "font") || !strcmp(it->u, "fontar")) { style_open(!strcmp(it->u, "size") ? 1 : !strcmp(it->u, "color") ? 2 : !strcmp(it->u, "bright") ? 4 : !strcmp(it->u, "font") ? 5 : !strcmp(it->u, "fontar") ? 6 : 3); return; } else if (!strcmp(it->u, "dly")) { P.subDelay = it->d ? (double)((int)((P.subDelay + it->d) * 10 + (P.subDelay + it->d >= 0 ? 0.5 : -0.5))) / 10 : 0; if (!it->d) sync_undo(); render_tray(0); } else adjust(it->u); }
+    else if (!strcmp(it->u, "off")) { subs_off(); show_pref_sub(); } else if (!strncmp(it->u, "emb:", 4)) { set_emb_sub(it->i); show_pref_sub(); } else if (it->tool && !strcmp(it->u, "studio")) { pstudio_open_film(); return; } else if (it->tool) { if (strcmp(it->u, "sync")) { TM.vkC = P.tray.c; snprintf(TM.vkU, sizeof TM.vkU, "%s", it->u); mo_set(&TM.vkA, 0); mo_to(&TM.vkA, 1, .2f, C_OUT, 0); } if (!strcmp(it->u, "sync")) sync_run(); else if (!strcmp(it->u, "autosync")) { int on = !strcmp(store_get("subsAutoSync", "true"), "false"); store_set("subsAutoSync", on ? "true" : "false"); sound_play(SND_TOGGLE); if (on && !strncmp(P.curSub, "ext:", 4) && !SY.phase) sync_run(); else render_tray(0); } else if (!strcmp(it->u, "syncreset")) { sync_undo(); toast(T("Saved sync cleared"), 2000, NULL); render_tray(0); } else if (!strcmp(it->u, "dlyopen")) { dly_open(); return; } else if (!strcmp(it->u, "pos")) { pos_open(); return; } else if (!strcmp(it->u, "size") || !strcmp(it->u, "color") || !strcmp(it->u, "bg") || !strcmp(it->u, "bright") || !strcmp(it->u, "font") || !strcmp(it->u, "fontar") || !strcmp(it->u, "align")) { style_open(!strcmp(it->u, "size") ? 1 : !strcmp(it->u, "color") ? 2 : !strcmp(it->u, "bright") ? 4 : !strcmp(it->u, "font") ? 5 : !strcmp(it->u, "fontar") ? 6 : !strcmp(it->u, "align") ? 7 : 3); return; } else if (!strcmp(it->u, "dly")) { P.subDelay = it->d ? (double)((int)((P.subDelay + it->d) * 10 + (P.subDelay + it->d >= 0 ? 0.5 : -0.5))) / 10 : 0; if (!it->d) sync_undo(); render_tray(0); } else adjust(it->u); }
     else if (it->ls) { const SubEntry *l = it->ls == 1 ? P.ext : P.adx; int n = it->ls == 1 ? P.nExt : P.nAdx, k = it->i; /* the row's entry (found again by its file if the list moved) */
       if (k < 0 || k >= n || strncmp(l[k].url, it->u, sizeof it->u - 1)) for (k = 0; k < n && strncmp(l[k].url, it->u, sizeof it->u - 1); k++) ; /* (the row keeps as much of the address as fits) */
-      if (k < n) { set_ext_sub(it->ls, &l[k]); show_pref_sub(); } }
+      if (k < n) { set_ext_sub(it->ls, &l[k]); sync_auto_arm(); show_pref_sub(); } }
+  } else if (it->k == 4 && P.tray.kind == 3 && it->i >= 2000) { /* (#3: audio delay step / reset) */
+    int ms = it->i == 2000 ? 0 : (int)lround(P.audDelay * 1000.0) + 50; if (ms > 500) ms = -500;
+    P.audDelay = ms / 1000.0; char b[16]; snprintf(b, sizeof b, "%d", ms); store_set("audDelayMs", b);
+    fprintf(stderr, "[audio] lip-sync delay %+d ms\n", ms); render_tray(0);
   } else if (it->k == 4 && P.tray.kind == 3 && it->i >= 1000) { int ord = it->i - 1000; /* another track converted, from here */
     { MkvAudio ma[16]; int m = mkv_audio_tracks(mkv, ma, 16); if (ord >= 0 && ord < m) show_pref_aud(ma[ord].lang, NULL); }
-    if (P.dts.conv == 2 && ord != P.dts.convOrd && ord >= 0) { P.dts.convOrd = ord; P.dts.conv = 1; P.dts.convAt = video_time(); P.dts.convT0 = now_();
+    if (P.dts.conv == 2 && ord != P.dts.convOrd && ord >= 0) { P.dts.convOrd = ord; P.dts.conv = 1; P.dts.convAt = video_time(); P.dts.convT0 = now_(); subs_reeval_for_audio();
       int fl = conv_flags(ord); P.dts.copyA = !!(fl & HC_COPYAUDIO);
       video_unload(); P.live = 0; P.liveT0 = 0; hls_conv_start(P.url, ord, fl); fprintf(stderr, "[dts] audio track %d instead (%s)\n", ord, P.dts.copyA ? "copied" : "converted"); }
     render_tray(0); }
@@ -1987,16 +2362,18 @@ static void from_start(void) { cancel_seek(); memset(P.dismissed, 0, sizeof P.di
 static struct { float x[4], y, w[4], h; } DG; /* the card's buttons, for the pointer */
 static void dly_draw(void);
 static void pos_draw(void);
+static void xray_draw(void);
+static void pg_ask(void);
 static void live_card_draw(void);
 /* ---- the delay card: the subtitles' timing set while watching. A small card at the top with - and + (a quarter of a
    second each), the delay between them, play / pause and Done; the picture and the lines stay in view, so a change is
    seen at once. Back or Done closes it (mode 4) ---- */
-#define DLY_STEP 0.25
+static double dly_step(void) { double s = atof(store_get("subDelayStep", "0.25")); return (s >= 0.05 && s <= 2.0) ? s : 0.25; } /* (v1.2.3 QoL: configurable subtitle delay step) */
 static void dly_open(void) { close_tray(); P.osd = 0; P.mode = 4; P.dlyF = 0; mo_set(&P.dlyR, 0); mo_to(&P.dlyA, 1, .28f, C_OUT, 0); }
 static void dly_close(void) { P.mode = 0; mo_to(&P.dlyA, 0, .2f, C_EASE, 0); }
-static void dly_change(double d) { double v = P.subDelay + d; v = floor(v / DLY_STEP + 0.5) * DLY_STEP; if (v > 120) v = 120; if (v < -120) v = -120; P.subDelay = fabs(v) < 1e-6 ? 0 : v; P.dlyAt = now_(); fprintf(stderr, "[subs] delay %+.2f s\n", P.subDelay); }
-static void dly_act(int i) { P.dlyF = i; mo_to(&P.dlyR, (float)i, .18f, C_OUT, 0);
-  if (i == 0) dly_change(-DLY_STEP); else if (i == 1) dly_change(DLY_STEP); else if (i == 2) toggle(); else dly_close(); }
+static void dly_change(double d) { double st = dly_step(), v = P.subDelay + d; v = floor(v / st + 0.5) * st; if (v > 120) v = 120; if (v < -120) v = -120; P.subDelay = fabs(v) < 1e-6 ? 0 : v; P.dlyAt = now_(); fprintf(stderr, "[subs] delay %+.2f s\n", P.subDelay); }
+static void dly_act(int i) { P.dlyF = i; mo_to(&P.dlyR, (float)i, .18f, C_OUT, 0); double st = dly_step();
+  if (i == 0) dly_change(-st); else if (i == 1) dly_change(st); else if (i == 2) toggle(); else dly_close(); }
 static void dly_key(int k) {
   if (k == K_LEFT) { if (P.dlyF > 0) { P.dlyF--; mo_to(&P.dlyR, (float)P.dlyF, .18f, C_OUT, 0); } else nudge_start(&P.nudge, k); }
   else if (k == K_RIGHT) { if (P.dlyF < 3) { P.dlyF++; mo_to(&P.dlyR, (float)P.dlyF, .18f, C_OUT, 0); } else nudge_start(&P.nudge, k); }
@@ -2012,28 +2389,172 @@ static void style_open(int kind) { close_tray(); P.osd = 0; P.mode = 5; P.styK =
 static void pos_open(void) { style_open(0); }
 static void style_back(int kind) { /* the subtitle tray again, its Style tab, the row of the style just set */
   subTab = (P.nSubAddons > 0 || P.nAdx > 0) ? 2 : 1; show_osd(1); open_tray(4); P.tray.zone = 2; P.tray.c = 0; /* (the controls with it, as it was opened: a tray never floats alone) */
-  static const char *const U[7] = { "pos", "size", "color", "bg", "bright", "font", "fontar" }; TCol *c = &P.tray.cols[0]; for (int i = 0; i < c->n; i++) if (!strcmp(c->items[i].u, U[kind >= 0 && kind < 7 ? kind : 0])) P.tray.r[0] = i; }
-static int style_idx(void) { int c = color_idx(); return P.styK == 1 ? size_idx() : P.styK == 2 ? (c < 0 ? 0 : c) : P.styK == 4 ? bright_idx() : P.styK == 5 ? subfont_lat() : P.styK == 6 ? subfont_ar() : bg_idx(); }
-static int style_n(void) { return P.styK == 1 ? SUB_NSIZES : P.styK == 4 ? 4 : P.styK >= 5 ? SUBF_N : 3; }
+  static const char *const U[8] = { "pos", "size", "color", "bg", "bright", "font", "fontar", "align" }; TCol *c = &P.tray.cols[0]; for (int i = 0; i < c->n; i++) if (!strcmp(c->items[i].u, U[kind >= 0 && kind < 8 ? kind : 0])) P.tray.r[0] = i; }
+static int style_idx(void) { int c = color_idx(); return P.styK == 1 ? size_idx() : P.styK == 2 ? (c < 0 ? 0 : c) : P.styK == 4 ? bright_idx() : P.styK == 5 ? subfont_lat() : P.styK == 6 ? subfont_ar() : P.styK == 7 ? align_idx() : bg_idx(); }
+static int style_n(void) { return P.styK == 1 ? SUB_NSIZES : (P.styK == 4 || P.styK == 7) ? 4 : (P.styK == 5 || P.styK == 6) ? SUBF_N : 3; }
+static void style_set(int i) {
+  if (i < 0 || i >= style_n()) return;
+  if (P.styK == 1) { char v[4]; snprintf(v, sizeof v, "%d", i); store_set("subtitleSize", v); } else if (P.styK == 2) store_set("subsColor", SUB_COLORS[i]); else if (P.styK == 4) store_set("subsBright", SUB_BRIGHT[i]); else if (P.styK == 5 || P.styK == 6) { char v[4]; snprintf(v, sizeof v, "%d", i); store_set(P.styK == 5 ? "subsFont" : "subsFontAr", v); } else if (P.styK == 7) store_set("subsAlign", SUB_ALIGNS[i]); else store_set("subsBgStyle", SUB_BGS[i]);
+  P.posAt = now_(); }
 static void style_change(int d) {
   int i = style_idx() + d; if (i < 0 || i >= style_n()) { nudge_start(&P.nudge, d > 0 ? K_RIGHT : K_LEFT); return; }
-  if (P.styK == 1) { char v[4]; snprintf(v, sizeof v, "%d", i); store_set("subtitleSize", v); } else if (P.styK == 2) store_set("subsColor", SUB_COLORS[i]); else if (P.styK == 4) store_set("subsBright", SUB_BRIGHT[i]); else if (P.styK >= 5) { char v[4]; snprintf(v, sizeof v, "%d", i); store_set(P.styK == 5 ? "subsFont" : "subsFontAr", v); } else store_set("subsBgStyle", SUB_BGS[i]);
-  P.posAt = now_(); }
+  style_set(i); }
 static void pos_close(void) { P.mode = 0; mo_to(&P.posA, 0, .2f, C_EASE, 0); }
 static void pos_change(int d) { int v = pos_pct() + d; if (v < POS_MIN || v > POS_MAX) { nudge_start(&P.nudge, d > 0 ? K_UP : K_DOWN); return; } char b[8]; snprintf(b, sizeof b, "%d", v); store_set("subsPosPct", b); P.posAt = now_(); }
 static void pos_key(int k) {
   if (P.styK) { if (k == K_LEFT || k == K_RIGHT) style_change(app_mirror_key(k) == K_RIGHT ? 1 : -1); else if (k == K_OK) pos_close(); else if (k == K_UP || k == K_DOWN) nudge_start(&P.nudge, k); return; }
   if (k == K_UP) pos_change(1); else if (k == K_DOWN) pos_change(-1); else if (k == K_OK) pos_close(); else if (k == K_LEFT || k == K_RIGHT) nudge_start(&P.nudge, k); }
 static struct { float y, h, ux, uw, dx, dw, ox, ow; } PZ; /* the card's parts, for the pointer */
+static struct { float x, y, w, h, ox[16], ow[16], dx, dw; int ov[16], n; } STZ; /* (#95: style card hit rects for pointer) */
+static struct { float x, y, w, h, cx, cy, cr, bx, by, bw, bh, tabX[4], tabW[4], tabY, tabH, cardX[16], cardY, cardW, cardH, okX, okY, okW, okH, cnX, cnY, cnW, cnH, spX, spY, spW, spH; int n, ntab; } XRZ; /* X-Ray 2.5 hit rects for pointer */
+/* ---- the parents guide's colours and meter (Settings: severity colours or the accent; segments, a bar or dots) ---- */
+static uint32_t pg_col(int lvl) {
+  if (!strcmp(store_get("pgColors", "severity"), "accent")) return lvl > 0 ? ACC2 : WHITE_A(120);
+  switch (lvl) { case PG_SEVERE: return RGB(0xf8, 0x71, 0x71); case PG_MODERATE: return RGB(0xfb, 0x92, 0x3c); case PG_MILD: return RGB(0xf5, 0xc5, 0x42); default: return RGB(0x6e, 0xe7, 0xb7); }
+}
+static void pg_meter(float x, float y, float w, int lvl, float score, uint32_t col) {
+  const char *m = store_get("pgMeter", "segments");
+  if (!strcmp(m, "dots")) { for (int d = 0; d < 4; d++) gfx_circle(x + 7 + d * 18, y + 4, 5, d < lvl ? col : WHITE_A(42)); return; }
+  if (!strcmp(m, "bar")) { gfx_rrect(x, y, w, 8, 4, WHITE_A(38)); float f = score / 10.0f; if (f > 0.02f) gfx_rrect(x, y, w * f, 8, 4, col); return; }
+  float seg = (w - 3 * 6) / 4.0f; for (int d = 0; d < 4; d++) gfx_rrect(x + d * (seg + 6), y, seg, 8, 4, d < lvl ? col : WHITE_A(38));
+}
+static char xrCNames[12][96], xrCRoles[12][96], xrCImgs[12][300]; static int xrCKinds[12], xrCTids[12];
+static double xrSTimes[32]; static char xrSNames[32][96]; static int xrSKinds[32], xrSN, xrSCur;
+static Osk xrOsk; static int xrQuoteOn; static char xrQuoteQ[64];
+/* #5 Subtitle Quote Search (Jump to Quote): case-insensitive search across loaded subtitle cues */
+static int player_sub_search(const char *q, int max, double *times, char (*lines)[96]) {
+  if (!P.cues || P.ncues <= 0) return -1;
+  if (!q || !*q || max <= 0) return P.ncues;
+  char ql[64]; size_t qn = 0;
+  for (const char *p = q; *p && qn + 1 < sizeof ql; p++) ql[qn++] = (char)tolower((unsigned char)*p);
+  ql[qn] = 0;
+  int found = 0;
+  for (int i = 0; i < P.ncues && found < max; i++) {
+    const char *s = P.cues[i].t; if (!s || !*s) continue;
+    char cl[96], low[96]; size_t cn = 0; int inTag = 0;
+    for (const char *p = s; *p && cn + 1 < sizeof cl; p++) {
+      if (*p == '<') { inTag = 1; continue; }
+      if (*p == '>') { inTag = 0; continue; }
+      if (inTag) continue;
+      char ch = (*p == '\n' || *p == '\r') ? ' ' : *p;
+      cl[cn] = ch; low[cn] = (char)tolower((unsigned char)ch); cn++;
+    }
+    cl[cn] = 0; low[cn] = 0;
+    if (strstr(low, ql)) {
+      if (times) { double t = P.cues[i].s + P.subDelay; times[found] = t < 0 ? 0 : t; }
+      if (lines) snprintf(lines[found], 96, "%s", cl);
+      found++;
+    }
+  }
+  return found;
+}
+static unsigned xrJumpTok;
+typedef struct { unsigned tok; char type[16], name[128], year[8], poster[240]; int tmdbId; } XrJumpReq;
+static void on_xray_jump_imdb(const char *imdbId, void *ud) {
+  XrJumpReq *r = ud; if (!r) return;
+  int match = (r->tok == xrJumpTok && P.open && !P.closing);
+  if (match) {
+    char idBuf[48];
+    if (imdbId && imdbId[0]) snprintf(idBuf, sizeof idBuf, "%s", imdbId);
+    else if (r->tmdbId > 0) snprintf(idBuf, sizeof idBuf, "tmdb:%d", r->tmdbId);
+    else { toast(T("Title details unavailable"), 2200, NULL); free(r); return; }
+    memset(&closeJumpIt, 0, sizeof closeJumpIt);
+    snprintf(closeJumpIt.type, sizeof closeJumpIt.type, "%s", r->type);
+    snprintf(closeJumpIt.id, sizeof closeJumpIt.id, "%s", idBuf);
+    snprintf(closeJumpIt.name, sizeof closeJumpIt.name, "%s", r->name);
+    snprintf(closeJumpIt.poster, sizeof closeJumpIt.poster, "%s", r->poster);
+    closeJump = 1; P.mode = 0; P.xrayPersonOn = 0; P.xrayConfirm = 0; mo_set(&P.xrayA, 0);
+    close_player(0, 0);
+  }
+  free(r);
+}
+static void xray_open_work(void) {
+  const CreditPerson *cp = NULL;
+  if (credits_person_info(P.xrayPersonTid, &cp) != 1 || !cp || P.xrayWorkIdx < 0 || P.xrayWorkIdx >= cp->nworks) return;
+  const PersonWork *wk = &cp->works[P.xrayWorkIdx];
+  if (wk->tmdbId <= 0) { toast(T("Title details unavailable"), 2000, NULL); return; }
+  XrJumpReq *r = calloc(1, sizeof *r); if (!r) return;
+  r->tok = ++xrJumpTok;
+  snprintf(r->type, sizeof r->type, "%s", wk->isSeries ? "series" : "movie");
+  snprintf(r->name, sizeof r->name, "%s", wk->title);
+  snprintf(r->year, sizeof r->year, "%s", wk->year);
+  snprintf(r->poster, sizeof r->poster, "%s", wk->poster);
+  r->tmdbId = wk->tmdbId;
+  P.xrayConfirm = 0;
+  toast(T1("Opening {title}\xe2\x80\xa6", "title", wk->title), 1800, NULL);
+  credits_title_imdb(wk->tmdbId, wk->isSeries, on_xray_jump_imdb, r);
+}
+static void xray_open(void) { P.osd = 0; P.mode = 8; P.xrayIdx = 0; P.xrayTab = 0; P.xrayZone = 0; P.xrayPersonOn = 0; P.xrayPersonTid = 0; P.xrayWorkIdx = 0; P.xrayConfirm = 0; P.xrayConfirmBtn = 0; P.pg.reveal = 0; xrQuoteOn = 0; xrQuoteQ[0] = 0; if (!P.pg.asked) pg_ask(); mo_set(&P.xrayX, 0); mo_set(&P.xrayTabX, 0); mo_to(&P.xrayA, 1, .28f, C_OUT, 0); }
+static void xray_close(void) { P.mode = 1; P.xrayPersonOn = 0; P.xrayConfirm = 0; xrQuoteOn = 0; mo_to(&P.xrayA, 0, .20f, C_EASE, 0); show_osd(1); }
+static void xray_open_actor(int idx) {
+  if (idx < 0 || idx >= P.xrayN || idx >= 12) return;
+  P.xrayPersonOn = 1; P.xrayPersonTid = xrCTids[idx]; P.xrayWorkIdx = 0; P.xrayConfirm = 0; P.xrayConfirmBtn = 0; P.xrayZone = 0; mo_set(&P.xrayX, 0);
+  snprintf(P.xrayPName, sizeof P.xrayPName, "%s", xrCNames[idx]);
+  snprintf(P.xrayPRole, sizeof P.xrayPRole, "%s", xrCRoles[idx]);
+  snprintf(P.xrayPImg, sizeof P.xrayPImg, "%s", xrCImgs[idx]);
+}
+static void xray_jump_scene(int idx) {
+  if (idx < 0 || idx >= xrSN) return;
+  double to = xrSTimes[idx]; double d = dur(); if (d > 0 && to > d - 1) to = d - 1; if (to < 0) to = 0;
+  video_seek(to);
+  char ft[24], msg[140]; fmt_time(to, ft, sizeof ft);
+  snprintf(msg, sizeof msg, "%s  \xc2\xb7  %s", xrSNames[idx], ft);
+  toast(msg, 2000, NULL);
+  xray_close();
+}
+static void xray_key(int k) {
+  if (xrQuoteOn) {
+    int r = osk_key(&xrOsk, k, xrQuoteQ, sizeof xrQuoteQ);
+    if (r == 2 || r == 3 || k == K_BACK) { xrQuoteOn = 0; P.xrayIdx = 0; P.xrayZone = 0; mo_set(&P.xrayX, 0); }
+    return;
+  }
+  if (P.xrayTab == 1 && k == K_YELLOW && P.ncues > 0) {
+    xrQuoteOn = 1; osk_open(&xrOsk); return;
+  }
+  if (P.xrayPersonOn) {
+    if (P.xrayConfirm) {
+      if (k == K_BACK) { P.xrayConfirm = 0; return; }
+      if (k == K_LEFT || k == K_RIGHT) { P.xrayConfirmBtn = 1 - P.xrayConfirmBtn; return; }
+      if (k == K_OK) { if (P.xrayConfirmBtn == 0) xray_open_work(); else P.xrayConfirm = 0; return; }
+      return;
+    }
+    if (k == K_BACK || k == K_UP) { P.xrayPersonOn = 0; mo_set(&P.xrayX, 0); return; }
+    if (k == K_LEFT) { if (P.xrayWorkIdx > 0) P.xrayWorkIdx--; else nudge_start(&P.nudge, k); return; }
+    if (k == K_RIGHT) { if (P.xrayWorkIdx + 1 < P.xrayWorkN) P.xrayWorkIdx++; else nudge_start(&P.nudge, k); return; }
+    if (k == K_OK) { if (P.xrayWorkN > 0) { P.xrayConfirm = 1; P.xrayConfirmBtn = 0; } else { P.xrayPersonOn = 0; mo_set(&P.xrayX, 0); } return; }
+    return;
+  }
+  if (k == K_BACK) { xray_close(); return; }
+  if (P.xrayZone == 1) {
+    if (k == K_LEFT) { if (P.xrayTab > 0) { P.xrayTab--; P.xrayIdx = 0; mo_set(&P.xrayX, 0); } else nudge_start(&P.nudge, k); }
+    else if (k == K_RIGHT) { if (P.xrayTab < 3) { P.xrayTab++; P.xrayIdx = 0; mo_set(&P.xrayX, 0); } else nudge_start(&P.nudge, k); }
+    else if (k == K_DOWN || k == K_OK) { if (P.xrayTab != 2) P.xrayZone = 0; }
+    else if (k == K_UP) xray_close();
+    return;
+  }
+  int cnt = P.xrayTab == 0 ? P.xrayN : P.xrayTab == 1 ? xrSN : P.xrayTab == 3 ? PG_CATS : 0;
+  if (k == K_UP) { P.xrayZone = 1; return; }
+  if (k == K_DOWN) { xray_close(); return; }
+  if (k == K_LEFT) { if (P.xrayIdx > 0) P.xrayIdx--; else nudge_start(&P.nudge, k); }
+  else if (k == K_RIGHT) { if (P.xrayIdx + 1 < cnt) P.xrayIdx++; else nudge_start(&P.nudge, k); }
+  else if (k == K_OK) {
+    if (P.xrayTab == 0 && P.xrayIdx >= 0 && P.xrayIdx < P.xrayN) xray_open_actor(P.xrayIdx);
+    else if (P.xrayTab == 1 && P.xrayIdx >= 0 && P.xrayIdx < xrSN) xray_jump_scene(P.xrayIdx);
+    else if (P.xrayTab == 3 && P.xrayIdx >= 0 && P.xrayIdx < PG_CATS) P.pg.reveal ^= 1u << P.xrayIdx; /* (the examples behind a spoiler, shown or hidden) */
+    else xray_close();
+  }
+}
 static void hub_from_player(void) { close_tray(); P.osd = 0; P.mode = 6; hub_open(1, P.id); } /* the live hub over the channel playing (mode 6) */
 static void act(const char *id) {
   if (!strcmp(id, "pp")) toggle(); else if (!strcmp(id, "beg")) from_start(); else if (!strcmp(id, "asp")) next_aspect(); else if (!strcmp(id, "spd")) next_speed(); else if (!strcmp(id, "nxt")) next_auto(); else if (!strcmp(id, "cc")) cc_toggle();
+  else if (!strcmp(id, "info")) { xray_open(); return; }
   else if (!strcmp(id, "chn")) { hub_from_player(); return; }
   else open_tray(!strcmp(id, "eps") ? 1 : !strcmp(id, "src") ? 2 : !strcmp(id, "aud") ? 3 : 4);
   arm_hide();
 }
 static void back(void) {
   if (P.closing) return;
+  if (P.mode == 8) { xray_close(); return; }
   if (P.mode == 2) { tray_back(); return; }
   if (P.mode == 4) { dly_close(); if (!P.isTrailer) { subTab = (P.nSubAddons > 0 || P.nAdx > 0) ? 2 : 1; open_tray(4); P.tray.zone = 2; P.tray.c = 1; TCol *c = &P.tray.cols[1]; for (int i = 0; i < c->n; i++) if (!strcmp(c->items[i].u, "dlyopen")) P.tray.r[1] = i; } return; } /* Back: the tray again, on Adjust */
   if (P.mode == 5) { int k = P.styK; pos_close(); if (!P.isTrailer) style_back(k); return; } /* Back: the tray again, on that style */
@@ -2047,6 +2568,51 @@ static void back(void) {
   close_player(0, 0);
 }
 static void ss_exit(void) { P.ssOn = 0; P.lastAct = now_(); }
+/* (#1 Sleep Timer, #2 Instant Replay, #3 Audio Delay, #4 Chapter/+85s Skip, #14 Colour-Key Shortcuts) */
+static void sleep_apply_setting(void) {
+  const char *v = store_get("sleepTimer", "0"); P.sleepAt = 0; P.sleepEndEp = 0;
+  if (!strcmp(v, "ep")) P.sleepEndEp = 1;
+  else { int m = atoi(v); if (m > 0) P.sleepAt = now_() + m * 60.0; }
+}
+static void sleep_cycle(void) {
+  static const char *const V[6] = { "0", "15", "30", "60", "90", "ep" };
+  static const char *const L[6] = { "Sleep timer off", "Sleep timer: 15 min", "Sleep timer: 30 min", "Sleep timer: 60 min", "Sleep timer: 90 min", "Sleep timer: End of episode" };
+  const char *cur = store_get("sleepTimer", "0"); int i = 0;
+  for (int k = 0; k < 6; k++) if (!strcmp(cur, V[k])) { i = k; break; }
+  i = (i + 1) % 6; store_set("sleepTimer", V[i]); sleep_apply_setting();
+  toast(T(L[i]), 2200, NULL);
+}
+static void instant_replay(void) {
+  if (live_bcast() || dur() <= 0) return;
+  double to = video_time() - 10.0; if (to < 0) to = 0;
+  video_seek(to);
+  if (!strcmp(P.curSub, "off")) { P.autoSubDone = 0; auto_sub(); if (strcmp(P.curSub, "off")) { P.replaySubWasOff = 1; P.replayUntil = now_() + 15.0; } }
+  toast(T("Instant replay (-10 s)"), 1800, NULL);
+}
+static void quick_skip(void) {
+  if (live_bcast() || dur() <= 0) return;
+  if (chapters_on()) { chap_jump(1); commit_seek(); toast(T("Next chapter"), 1500, NULL); return; }
+  double d = dur(), to = video_time() + 85.0; if (to > d - 1) to = d - 1;
+  video_seek(to); toast(T("Skipped +85 s"), 1500, NULL);
+}
+static void color_action(const char *actName) {
+  if (!actName || !*actName || !strcmp(actName, "none")) return;
+  if (!strcmp(actName, "replay")) instant_replay();
+  else if (!strcmp(actName, "subs")) { if (!strcmp(P.curSub, "off")) { P.autoSubDone = 0; auto_sub(); toast(T("Subtitles on"), 1500, NULL); } else { subs_off(); toast(T("Subtitles off"), 1500, NULL); } }
+  else if (!strcmp(actName, "aspect")) next_aspect();
+  else if (!strcmp(actName, "nerds")) { int on = strcmp(store_get("nerdStats", "false"), "true") != 0; store_set("nerdStats", on ? "true" : "false"); toast(on ? T("Stats for nerds on") : T("Stats for nerds off"), 1500, NULL); }
+  else if (!strcmp(actName, "sleep")) sleep_cycle();
+  else if (!strcmp(actName, "skip85")) quick_skip();
+  else if (!strcmp(actName, "dual")) dual_sub_toggle();
+  else if (!strcmp(actName, "auddly")) { int ms = (int)lround(P.audDelay * 1000.0) + 50; if (ms > 500) ms = -500; P.audDelay = ms / 1000.0; char b[16], msg[48]; snprintf(b, sizeof b, "%d", ms); store_set("audDelayMs", b); snprintf(msg, sizeof msg, "%s: %+d ms", T("Audio delay"), ms); toast(msg, 1800, NULL); }
+  else if (!strcmp(actName, "restart")) { from_start(); toast(T("Restarted from beginning"), 1600, NULL); } /* (v1.2.3 QoL) */
+  else if (!strcmp(actName, "speed")) next_speed(); /* (v1.2.3 QoL: cycle playback speed) */
+  else if (!strcmp(actName, "bookmark")) scene_bookmark_act(); /* (v1.2.3: scene bookmark) */
+  else if (!strcmp(actName, "dim")) oled_dim_cycle(); /* (v1.2.3: night mode / OLED dimmer) */
+  else if (!strcmp(actName, "warm")) warm_night_cycle(); /* (v1.2.10: warm night blue-light filter) */
+  else if (!strcmp(actName, "subprev")) sub_jump_prev(); /* (v1.2.10: jump to previous subtitle line) */
+  else if (!strcmp(actName, "abloop")) ab_loop_toggle(); /* (v1.2.10: A-B scene loop) */
+}
 static void try_next(void);
 void player_key(int k, int down) {
   if (!down) { if (P.open && P.mode == 6 && k == K_OK) hub_ok_up(); return; } /* (the hub over the picture: OK let go, a tap; held, its streams) */
@@ -2057,13 +2623,14 @@ void player_key(int k, int down) {
   if (!P.started || !P.live || P.failed) { if (k == K_BACK || k == K_EXIT) close_player(0, 0); return; } /* the art is up (resolving): only Back does anything */
   P.hvOn = 0;
   if (P.mode == 7) { if (k == K_STOP || k == K_EXIT) { pstudio_abort(); close_player(0, 0); } else pstudio_key(app_mirror_key(k)); return; } /* the Player studio over the film: every key is its own */
-  if ((P.mode == 4 || P.mode == 5) && (k == K_PLAY || k == K_PAUSE || k == K_PLAYPAUSE)) { if (k == K_PLAYPAUSE || (k == K_PLAY) == paused()) toggle(); return; } /* the card stays: the controls don't come */
+  if ((P.mode == 4 || P.mode == 5 || P.mode == 8) && (k == K_PLAY || k == K_PAUSE || k == K_PLAYPAUSE)) { if (k == K_PLAYPAUSE || (k == K_PLAY) == paused()) toggle(); return; } /* the card stays: the controls don't come */
   if (k == K_PLAY) { if (paused()) play_on(); show_osd(1); return; }
   if (k == K_PAUSE) { if (!paused()) { video_pause(); save_progress(1); } show_osd(1); return; }
   if (k == K_PLAYPAUSE) { toggle(); show_osd(1); return; }
   if (k == K_STOP || k == K_EXIT) { close_player(0, 0); return; }
   if (k == K_REW) { seek_by(-1); return; } if (k == K_FF) { seek_by(1); return; }
   if (k == K_BACK) { back(); return; }
+  if (P.mode == 8) { xray_key(k); return; }
   if (P.mode == 2) { tray_key(k); return; }
   if (P.mode == 4) { dly_key(k); return; }
   if (P.mode == 5) { pos_key(k); return; }
@@ -2080,6 +2647,10 @@ void player_key(int k, int down) {
     else if (k == K_UP || k == K_DOWN) { P.mode = 0; show_osd(0); }
     return; }
   if (k == K_YELLOW && live_title() && live_catalogs() > 0 && P.mode != 6 && P.mode != 2) { hub_from_player(); return; } /* the yellow key: the channels over the picture */
+  if (P.mode != 6 && P.mode != 2 && (k == K_RED || k == K_GREEN || k == K_YELLOW || k == K_BLUE)) { /* (#14: customizable colour-key shortcuts during playback) */
+    const char *ck = k == K_RED ? "colorRed" : k == K_GREEN ? "colorGreen" : k == K_YELLOW ? "colorYellow" : "colorBlue";
+    const char *cd = k == K_RED ? "replay" : k == K_GREEN ? "subs" : k == K_YELLOW ? "skip85" : "sleep";
+    color_action(store_get(ck, cd)); return; }
   if (P.mode == 6) { if (k == K_CH_UP || k == K_CH_DOWN) { live_zap(k == K_CH_UP ? 1 : -1); return; } hub_key(k); if (!hub_on()) P.mode = 0; return; } /* the hub has the keys */
   if (P.mode == 0 && live_title() && P.seekT < 0) { /* a channel: the channel keys switch (the yellow key or the Channels button: the hub), Left / Right bring the controls (nothing to seek); Down as ever */
     if ((k == K_CH_UP || k == K_CH_DOWN) && live_lineup_n() > 1) { live_zap(k == K_CH_UP ? 1 : -1); return; }
@@ -2175,7 +2746,9 @@ static void dts_defer_tick(void) {
   video_load(play_url());
 }
 static void start_video(void) {
+  if (P.mode == 8) { P.mode = 0; mo_set(&P.xrayA, 0); }
   P.vidAt = now_(); P.started = 1; P.isTrailer = !strcmp(P.type, "other"); P.isHls = strstr(P.url, ".m3u8") != NULL;
+  sleep_apply_setting(); P.audDelay = atoi(store_get("audDelayMs", "0")) / 1000.0; P.dualOn = store_get("subsDualLang", "")[0] != 0; P.dualUrl[0] = 0; subs_free(P.dualCues, P.nDualCues); P.dualCues = NULL; P.nDualCues = 0;
   { extern void best_ctx(void); best_ctx(); p2p_storage_ctx(); } /* (the reports' "tv" and "storage" lines, written when they changed: every summary has them) */
   relay_drop(); if (!P.adopt && !P.isHls && !P.isTrailer && !P.isP2p && !strncmp(P.url, "http", 4) && strncmp(P.url, "http://127.0.0.1", 16) && relay_wanted() && hproxy_tap_url(P.url, NULL, NULL, P.relay, sizeof P.relay)) fprintf(stderr, "[player] through the app's relay (subtitles from the film's own bytes)\n"); else P.relay[0] = 0; P.liveStream = P.hlsVod = 0; liveTok++; for (int i = 0; i < LIVE_RELOADS; i++) liveRe[i] = -1e9;
   best_caps_probe(NULL, NULL); /* (once: kept) */
@@ -2250,7 +2823,9 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
   char v[SB_VID]; snprintf(v, sizeof v, "%s", vid && *vid ? vid : id);
   sync_stop(0); memset(&P, 0, sizeof P); sub_reset(); P.subReq = subReq; P.adxReq = adxReq; P.open = 1; P.openedAt = now_(); P.seekT = -1; P.curAud = -1; snprintf(P.curSub, sizeof P.curSub, "off");
   snprintf(P.type, sizeof P.type, "%s", type); snprintf(P.id, sizeof P.id, "%s", id); snprintf(P.vid, sizeof P.vid, "%s", v); if (aud_original_mode()) (void)tmdb_orig_lang(P.id); /* (Original audio: its language on its way while the film loads) */ snprintf(P.name, sizeof P.name, "%s", name); snprintf(P.poster, sizeof P.poster, "%s", poster); snprintf(P.bg, sizeof P.bg, "%s", bg); snprintf(P.logo, sizeof P.logo, "%s", logo);
-  P.meta = meta; P.ext = keep; P.nExt = nkeep; P.adx = keepA; P.nAdx = nkeepA; P.startAt = startAt; aspect_load(); set_status(""); if (!again) plRate = 1; video_set_rate(again ? plRate : 1); /* (the speed: kept for the next episode, 1x for a new title) */
+  P.meta = meta; P.ext = keep; P.nExt = nkeep; P.adx = keepA; P.nAdx = nkeepA; P.startAt = startAt; aspect_load(); set_status("");
+  if (!again) { const char *sp = js_str(show_pref(), "spd", NULL); float sr = sp ? (float)atof(sp) : 1.0f; plRate = (sr >= 0.5f && sr <= 2.0f) ? sr : 1.0f; }
+  video_set_rate(plRate); /* (per-show speed remembered across episodes & devices) */
   if (!strcmp(P.type, "series")) { const char *c = strrchr(P.vid, ':'); if (c && c > P.vid) { const char *q = c - 1; while (q > P.vid && *q != ':') q--; if (*q == ':') { P.season = atoi(q + 1); P.episode = atoi(c + 1); } } } /* known from the id, the metadata or not */
   memset(&P.pg.g, 0, sizeof P.pg.g); P.pg.age = 0; P.pg.certAge = -1; P.pg.guideIn = P.pg.certIn = 0; P.pg.asked = 0; P.pg.sess++; P.pg.at = P.pg.askAt = 0; mo_set(&P.pgA, 0); mo_set(&P.pgY, -10);
   mo_set(&P.artA, artWas); mo_set(&P.in, again ? 1 : 0); mo_set(&P.lnA, 1); mo_set(&P.pwA, 0); mo_set(&P.pwF, 0); P.pw.on = 0; mo_set(&P.prB, 104); mo_set(&P.subB, SB_H * pos_pct() / 100.0f); mo_set(&P.ttlX, -30); mo_set(&P.barY, 18); mo_set(&P.btnY, 24); mo_set(&P.topY, -12); mo_set(&P.prY, 20); mo_set(&P.skS, 0); mo_set(&P.ccS, 1);
@@ -2309,6 +2884,7 @@ static void zap_shade(void) {
 static char nextSrc[120]; static int nextDl; /* (set just before a play: player_next_src) */
 void player_next_src(const char *label, int downloaded) { snprintf(nextSrc, sizeof nextSrc, "%s", label ? label : ""); nextDl = downloaded; }
 static void play_stream(const Stream *s, const char *vid, double startAt) {
+  ab_loop_reset();
   { extern int app_behind(void); if (app_behind()) awayHold = 0; } /* (a play started while behind, a phone's: it plays on) */
   if (!s->url[0]) { if (s->ext[0]) app_open_external(s->ext, s->name); return; } /* a page to open elsewhere: never played here */
   if (!can_play(s)) { toast(T("Couldn’t start the torrent engine"), 2500, NULL); return; }
@@ -2323,6 +2899,7 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   if ((s->hdrs[0] || s->rhdrs[0]) && !strncmp(s->url, "http", 4)) { hproxy_url(s->url, s->hdrs, s->rhdrs, P.url, sizeof P.url); fprintf(stderr, "[player] the stream wants its own headers: through %s\n", P.url); } /* every request for it carries them */
   char info[700]; sb_stream_info(s, info, sizeof info); snprintf(P.sname, sizeof P.sname, "%s", info); snprintf(P.saddon, sizeof P.saddon, "%s", s->addon);
   if (!P.isTrailer && strcmp(P.type, "other")) sb_remember_stream(P.id, P.vid, s); /* the torrent itself, resolved again next time */
+  if (!P.isTrailer && !strcmp(P.type, "series")) best_show_remember(P.id, s); /* #4 Binge Release Affinity */
   if (!strncmp(P.url, "ytid:", 5)) { /* a YouTube video: found as the trailers are, behind the title art */
     P.resolving = 1; set_status(""); p2pTok++; P.ytTok = trailer_find(NULL, P.url + 5, 0, on_yt, (void *)(uintptr_t)p2pTok); return; }
   if (!strncmp(P.url, "p2p://", 6)) { /* the engine finds the peers and the file while the title art shows how it goes */
@@ -2385,7 +2962,7 @@ void player_title_hint(const Item *it) {
   if (!P.name[0]) snprintf(P.name, sizeof P.name, "%s", it->name); if (!P.poster[0]) snprintf(P.poster, sizeof P.poster, "%s", it->poster);
   if (!P.bg[0]) snprintf(P.bg, sizeof P.bg, "%s", it->background[0] ? it->background : it->poster); if (!P.logo[0]) snprintf(P.logo, sizeof P.logo, "%s", it->logo);
 }
-void player_play(const Stream *s, const char *type, const char *id, const char *vid, int fromStart) { open_title(type, id); play_stream(s, vid, fromStart ? -1 : 0); }
+void player_play(const Stream *s, const char *type, const char *id, const char *vid, int fromStart) { bingeCount = 0; open_title(type, id); play_stream(s, vid, fromStart ? -1 : 0); }
 /* ---- cast (core/castlink.c): a phone plays a stream here and drives it ---- */
 void player_next_subs(const char *const *urls, const char *const *langs, int n) {
   memset(castSubs, 0, sizeof castSubs); if (n > 16) n = 16;
@@ -2449,7 +3026,7 @@ void player_cast_track(const char *kind, const char *id, int ms) {
   if (!strcmp(kind, "audio")) {
     if (!strncmp(id, "conv:", 5)) { int ord = atoi(id + 5);
       { MkvAudio ma[16]; int m = mkv ? mkv_audio_tracks(mkv, ma, 16) : 0; if (ord >= 0 && ord < m) show_pref_aud(ma[ord].lang, NULL); } /* (as the tray's pick) */
-      if (P.dts.conv == 2 && ord != P.dts.convOrd && ord >= 0) { P.dts.convOrd = ord; P.dts.conv = 1; P.dts.convAt = video_time(); P.dts.convT0 = now_();
+      if (P.dts.conv == 2 && ord != P.dts.convOrd && ord >= 0) { P.dts.convOrd = ord; P.dts.conv = 1; P.dts.convAt = video_time(); P.dts.convT0 = now_(); subs_reeval_for_audio();
         int fl = conv_flags(ord); P.dts.copyA = !!(fl & HC_COPYAUDIO); video_unload(); P.live = 0; P.liveT0 = 0; hls_conv_start(P.url, ord, fl); fprintf(stderr, "[dts] audio track %d instead (phone)\n", ord); } }
     else { int ai = atoi(id); P.autoAudDone = 1; set_audio(ai); VidTrack ts[16]; int n = video_audio_tracks(ts, 16); for (int i = 0; i < n; i++) if (ts[i].idx == ai) show_pref_aud(ts[i].lang, ts[i].name); }
     refresh_tray(3); }
@@ -2476,7 +3053,7 @@ int player_cast_state(double *pos, double *du, char *title, int cap) {
   *pos = video_time(); *du = dur();
   return vs == VID_ENDED ? 4 : vs == VID_ERROR ? 5 : paused() ? 3 : vs == VID_LOADING || vs == VID_BUFFERING ? 1 : 2;
 }
-static void finish_close(void) { if (hub_on() && hub_player_mode()) hub_close(); /* (one from Home stays: it is the page) */ { extern void detail_refresh_watched(void); detail_refresh_watched(); } /* the title page under it: its ticks as they are now */ sync_stop(0); gfx_target_free(&handSnap); mo_set(&handA, 0); if (!keepVideo) video_unload(); keepVideo = 0; /* (back into its preview: it plays on there) */ asssubs_close(); relay_drop(); if (mkv) { prevspike_stop(); sp_close(); mkv_close(mkv); mkv = NULL; } p2p_player_closed(); p2pTok++; metaTok++; P.open = 0; P.closing = 0; if (P.meta) cJSON_Delete(P.meta); P.meta = NULL; subs_free(P.cues, P.ncues); free(P.ext); free(P.adx); srcs_free(); cols_clear(); memset(&P, 0, sizeof P); sub_reset(); free(extAss); extAss = NULL; app_refresh_boards(); }
+static void finish_close(void) { ab_loop_reset(); if (hub_on() && hub_player_mode()) hub_close(); /* (one from Home stays: it is the page) */ { extern void detail_refresh_watched(void); detail_refresh_watched(); } /* the title page under it: its ticks as they are now */ sync_stop(0); gfx_target_free(&handSnap); mo_set(&handA, 0); if (!keepVideo) video_unload(); keepVideo = 0; /* (back into its preview: it plays on there) */ asssubs_close(); relay_drop(); if (mkv) { prevspike_stop(); sp_close(); mkv_close(mkv); mkv = NULL; } p2p_player_closed(); p2pTok++; metaTok++; P.open = 0; P.closing = 0; if (P.meta) cJSON_Delete(P.meta); P.meta = NULL; subs_free(P.cues, P.ncues); subs_free(P.dualCues, P.nDualCues); free(P.ext); free(P.adx); srcs_free(); cols_clear(); memset(&P, 0, sizeof P); sub_reset(); free(extAss); extAss = NULL; app_refresh_boards(); }
 static int closeNext, closeSim, closeArt; static double closeAt, closeT0; /* closeArt: closed on the loading screen (its line and words fade as the logo flies back) */
 /* what plays, for a crash report's context (core/crashrep.c reads the last such line): its kind, container, picture and
    sound, and torrent / HLS / direct / the phone's file; never a title or an address */
@@ -2546,6 +3123,7 @@ static void close_step(void) {
     if (closeNext && closeVid[0]) { DetailParams p; memset(&p, 0, sizeof p); p.it = lib_item(); snprintf(p.it.videoId, sizeof p.it.videoId, "%s", closeVid); p.openStreams = 1; closeVid[0] = 0; app_go(SCR_DETAIL, &p, 0); }
     else if (closeSim) { DetailParams p; memset(&p, 0, sizeof p); p.it = lib_item(); app_go(SCR_SIM, &p, 0); }
     else if (closeColl) { closeColl = 0; DetailParams p; memset(&p, 0, sizeof p); p.it = closeCollIt; p.openStreams = 1; app_go(SCR_DETAIL, &p, 0); }
+    else if (closeJump) { closeJump = 0; DetailParams p; memset(&p, 0, sizeof p); p.it = closeJumpIt; p.openStreams = 0; app_go(SCR_DETAIL, &p, 0); }
     else accent_scope(SCR == SCR_DETAIL ? P.id : NULL, P.poster, P.logo); }
   if (P.exitFade && P.in.v <= 0.001f && !P.in.on) { finish_close(); }
 }
@@ -2630,17 +3208,16 @@ static int stalled(VidState vs) {
    nothing (or cannot be reached), the official rating's age alone (TMDB). Nothing usable within 5 s: no notice. */
 static void pg_decide(void) {
   if (P.pg.at || !P.pg.asked || now_() - P.pg.askAt > 5) return; /* (shown once; never late) */
-  if (P.pg.guideIn && P.pg.g.n) { int sev = 0, mod = 0; for (int i = 0; i < P.pg.g.n; i++) { sev += P.pg.g.lvl[i] == PG_SEVERE; mod += P.pg.g.lvl[i] == PG_MODERATE; }
-    P.pg.age = sev >= 3 ? 18 : sev ? 16 : mod ? 13 : 7; P.pg.at = now_(); return; }
+  if (P.pg.guideIn && P.pg.g.n) { P.pg.age = P.pg.g.age; P.pg.at = now_(); return; }
   if (P.pg.guideIn && P.pg.certIn && P.pg.certAge >= 0) { P.pg.age = P.pg.certAge; P.pg.at = now_(); } /* (the age alone, no reasons) */
 }
-static void on_pg(const ParGuide *g, void *ud) { if (!P.open || P.closing || (unsigned)(uintptr_t)ud != P.pg.sess) return; if (g) P.pg.g = *g; P.pg.guideIn = 1; fprintf(stderr, "[notice] guide: %d reasons\n", g ? g->n : -1); pg_decide(); }
+static void on_pg(const ParGuide *g, void *ud) { if (!P.open || P.closing || (unsigned)(uintptr_t)ud != P.pg.sess) return; if (g) P.pg.g = *g; P.pg.guideIn = 1; fprintf(stderr, "[notice] guide: %d votes, age %d\n", g ? g->votes : -1, g ? g->age : -1); pg_decide(); }
 static void on_age(const Rating *r, void *ud) { if (!P.open || P.closing || (unsigned)(uintptr_t)ud != P.pg.sess) return; P.pg.certAge = rating_age(r); P.pg.certIn = 1; snprintf(P.pg.cert, sizeof P.pg.cert, "%s", r ? r->rating : ""); P.pg.desc[0] = 0; for (int i = 0; r && i < r->ndesc && i < 3; i++) { size_t l = strlen(P.pg.desc); snprintf(P.pg.desc + l, sizeof P.pg.desc - l, "%s%s", l ? ", " : "", r->desc[i]); } /* (the rating's own reasons, when it gives them) */ fprintf(stderr, "[notice] rating \"%s\" -> age %d\n", r ? r->rating : "", P.pg.certAge); pg_decide(); }
 static void pg_ask(void) { if (P.pg.asked || P.isTrailer || strncmp(P.id, "tt", 2)) return; P.pg.asked = 1; P.pg.askAt = now_();
   parental_get(P.id, on_pg, (void *)(uintptr_t)P.pg.sess); rating_get(P.type, P.id, on_age, (void *)(uintptr_t)P.pg.sess); }
 /* the page's classes, as targets: each motion goes there with the duration, curve and delay the page gives that state */
 static void css(void) {
-  int tr = P.mode == 2 && P.tray.kind > 0, ss = P.ssOn, osd = P.osd && !ss, pz = P.pausedShown, skm = P.skm && !osd;
+  int tr = P.mode == 2 && P.tray.kind > 0, xr = P.mode == 8, ss = P.ssOn, osd = P.osd && !ss && !xr, pz = P.pausedShown && !xr, skm = P.skm && !osd && !xr;
   if (osd && !tr) { mo_to(&P.ttlA, 1, .42f, C_OUT, 0); mo_to(&P.ttlX, 0, .42f, C_OUT, 0); mo_to(&P.ttlY, 0, .42f, C_OUT, 0); }
   else if (osd) { mo_to(&P.ttlA, 0, .42f, C_OUT, 0); mo_to(&P.ttlX, 0, .42f, C_OUT, 0); mo_to(&P.ttlY, 10, .42f, C_OUT, 0); } /* a tray takes its place: it sinks a little */
   else { mo_to(&P.ttlA, 0, .2f, C_EASE, 0); mo_to(&P.ttlX, -30, .2f, C_EASE, 0); mo_to(&P.ttlY, 0, .2f, C_EASE, 0); }
@@ -2648,7 +3225,7 @@ static void css(void) {
   else { float bd = stripQuick ? .12f : seekK.v > 0.02f ? .45f : .2f; mo_to(&P.barA, skm ? 1 : 0, bd, C_EASE, 0); mo_to(&P.barY, skm ? 0 : 18, bd, C_EASE, 0); mo_to(&P.btnA, 0, .2f, C_EASE, 0); mo_to(&P.btnY, 24, .2f, C_EASE, 0); }
   if (ss) mo_to(&P.topR, 0, 1, C_EASE, 0); else { mo_to(&P.topR, osd ? 1 : 0, .3f, C_EASE, 0); mo_to(&P.topY, osd ? 0 : -12, .3f, C_EASE, 0); }
   if (ss) { mo_to(&P.dim, 0, 1, C_EASE, 0); mo_to(&P.dimT, 0, 1, C_EASE, 0); }
-  else { mo_to(&P.dim, osd || pz ? 1 : skm ? .6f : 0, .3f, C_EASE, 0); mo_to(&P.dimT, osd || pz ? 1 : 0, .3f, C_EASE, 0); }
+  else { mo_to(&P.dim, osd || pz || xr ? 1 : skm ? .6f : 0, .3f, C_EASE, 0); mo_to(&P.dimT, osd || pz ? 1 : 0, .3f, C_EASE, 0); }
   mo_to(&P.vig, pz ? 1 : 0, .9f, C_EASE, 0); mo_to(&P.pzA, pz ? 1 : 0, .3f, C_EASE, 0);
   if (!P.closing && !ss && (!P.live || P.artA.v > 0.02f)) { mo_set(&P.dim, 0); mo_set(&P.dimT, 0); mo_set(&P.vig, 0); } /* the title's art fades straight into the picture: the shades come after it */
   if (P.closing) mo_to(&P.artA, 1, .2f, C_EASE, 0); else if (ss) mo_to(&P.artA, 1, 1.4f, C_EASE, 0); else mo_to(&P.artA, (P.live && !P.pw.on) || (P.quiet && !P.failed && !P.pw.on) ? 0 : 1, .45f, C_EASE, 0);
@@ -2670,10 +3247,10 @@ static void css(void) {
   mo_to(&P.knA, (P.mode == 1 && P.row == 1) || P.skOn ? 1 : 0, .15f, C_EASE, 0);
 
   mo_to(&P.prA, P.prompt.k ? 1 : 0, .3f, C_EASE, 0); mo_to(&P.prY, P.prompt.k ? 0 : 20, .3f, C_OUT, 0); mo_to(&P.prB, P.osd ? 440 : 104, .3f, C_EASE, 0);
-  { float rest = SB_H * pos_pct() / 100.0f; mo_to(&P.subB, tr ? SB_H * 0.62f : P.osd ? fmaxf(420, rest) : P.skm ? fmaxf(200, rest) : rest, P.mode == 5 || P.mode == 7 ? .16f : .3f, C_EASE, 0); } /* (the chosen height, never under the controls) */
+  { float rest = SB_H * pos_pct() / 100.0f; mo_to(&P.subB, (tr || xr) ? SB_H * 0.62f : P.osd ? fmaxf(420, rest) : P.skm ? fmaxf(200, rest) : rest, P.mode == 5 || P.mode == 7 ? .16f : .3f, C_EASE, 0); } /* (the chosen height, never under the controls) */
   mo_to(&P.hvA, P.hvOn ? 1 : 0, .15f, C_EASE, 0); mo_to(&P.ccS, strcmp(P.curSub, "off") ? 0 : 1, .26f, C_OUT, 0);
   mo_to(&P.p2pA, P.isP2p && P.p2pLine[0] && osd ? 1 : 0, .3f, C_EASE, 0); mo_to(&P.srcA, !P.isP2p && P.src[0] && osd ? 1 : 0, .3f, C_EASE, 0); /* (a link or the phone: said in the same place) */
-  { int on = P.pg.at > 0 && now_() - P.pg.at < 6.0; /* 6 s from when it comes, controls or not, then it fades; once only */
+  { const char *pm = store_get("pgNotice", "full"); double dur = !strcmp(pm, "full") ? 8.0 : 6.0; int on = strcmp(pm, "off") && P.pg.at > 0 && now_() - P.pg.at < dur; /* (the choice: full, compact, off) */
     mo_to(&P.pgA, on ? 1 : 0, on ? .5f : .55f, C_EASE, 0); mo_to(&P.pgY, on ? 0 : -14, on ? .6f : .55f, C_OUT, 0); }
   if (P.tray.kind > 0) { mo_to(&P.tray.open, 1, .38f, C_TRIN, 0); mo_to(&P.tray.openA, 1, .18f, C_EASE, 0); }
   else { mo_to(&P.tray.open, .12f, .26f, C_TROUT, 0); mo_to(&P.tray.openA, 0, .2f, C_EASE, .04f); }
@@ -2748,7 +3325,7 @@ void player_tick(float dt) {
   if (!P.open) return; video_pump(); sync_tick();
   css();
   Mo *mo[] = { &P.pgA, &P.pgY, &P.in, &P.artA, &P.ttlA, &P.ttlX, &P.ttlY, &P.barA, &P.barY, &P.btnA, &P.btnY, &P.topR, &P.topY, &P.dim, &P.dimT, &P.vig, &P.pzA, &P.bufA, &P.lnA, &P.pwA, &P.pwF, &P.skA, &P.skS, &P.knA,
-    &P.prA, &P.prY, &P.prB, &P.subB, &P.ccS, &P.dlyA, &P.dlyR, &P.posA, &P.p2pA, &P.srcA, &P.focX, &P.focY, &P.focW, &P.focH, &P.focA, &P.tipA, &P.hvA, &P.tray.open, &P.tray.openA, &P.tray.rowX, &P.tray.tabsX, &P.tray.ringX, &P.tray.ringY, &P.tray.ringA, &RL.t };
+    &P.prA, &P.prY, &P.prB, &P.subB, &P.ccS, &P.dlyA, &P.dlyR, &P.posA, &P.xrayA, &P.xrayX, &P.xrayTabX, &P.p2pA, &P.srcA, &P.focX, &P.focY, &P.focW, &P.focH, &P.focA, &P.tipA, &P.hvA, &P.tray.open, &P.tray.openA, &P.tray.rowX, &P.tray.tabsX, &P.tray.ringX, &P.tray.ringY, &P.tray.ringA, &RL.t };
   if (P.skA.v <= 0.001f && !P.skOn) RL.key[0] = 0; /* the pill gone: its next time shows at once */
   for (size_t i = 0; i < sizeof mo / sizeof *mo; i++) mo_tick(mo[i], dt);
   for (int i = 0; i < 4; i++) { mo_tick(&P.tray.colY[i], dt); mo_tick(&P.tray.plY[i], dt); mo_tick(&P.tray.plA[i], dt); }
@@ -2766,6 +3343,11 @@ void player_tick(float dt) {
   if (P.started && mkv && !P.isTrailer && !P.isP2p && !sp_active()) { static double spAt; if (now_() - spAt > 0.1) { spAt = now_(); double t0 = video_time(), b0 = video_buffered_end(); char sk[300]; snprintf(sk, sizeof sk, "%s|%s|%.0f|%.0f", P.id, P.vid, P.size, dur()); sp_player_tick(prev_src_pick(), sk, 0, live_bcast() || !strcmp(P.type, "tv") || !strcmp(P.type, "channel"), t0, dur(), b0 > t0 ? b0 - t0 : -1, (vs == VID_BUFFERING || vs == VID_LOADING) && !P.pw.on, paused() || P.pw.on); } } /* (seek previews not started yet: asked ten times a second, so they start the moment the index is in) */
   { static double last = -9; static int was; double d = dur(); double f = P.seekT >= 0 ? P.seekT : P.hvOn && d > 0 ? P.hvP * d : -1; int on = f >= 0; /* the remote's scrub, or the pointer over the bar: its pictures first (told as it moves) */
     if (on != was || (on && fabs(f - last) > 0.4)) { sp_focus(f, 0); last = f; was = on; } }
+  if (P.sleepAt > 0 && now_() >= P.sleepAt && !paused()) { P.sleepAt = 0; store_set("sleepTimer", "0"); video_pause(); save_progress(1); show_osd(0); toast(T("Sleep timer paused playback"), 3500, NULL); } /* (#1: sleep timer expired) */
+  if (abA >= 0 && abB > abA + 0.5 && P.started && P.live && !paused() && P.seekT < 0 && !live_bcast() && now_() - abLastSeek > 0.45 && video_time() >= abB) { abLastSeek = now_(); video_seek(abA); } /* (v1.2.10: A-B loop) */
+  if (P.replaySubWasOff && now_() >= P.replayUntil) { P.replaySubWasOff = 0; subs_off(); } /* (#2: instant replay auto-hide subtitles) */
+  if (P.dualOn && !P.nDualCues && !P.dualUrl[0] && (P.nExt || P.nAdx)) dual_sub_auto(); /* (#10: load secondary bilingual subtitle) */
+  if (P.sleepEndEp && vs == VID_ENDED && !P.ended) { P.sleepEndEp = 0; store_set("sleepTimer", "0"); P.ended = 1; save_progress(1); mark_watched(); video_pause(); toast(T("Sleep timer: end of episode"), 3500, NULL); return; } /* (#1: stop at end of episode) */
   if (P.started && now_() - P.posTick >= 1.0) { P.posTick = now_(); double t = video_time(), b = video_buffered_end(); if (t > 0) P.lastPos = t;
     if (mkv) mkv_set_pos(mkv, t, b > t ? b - t : -1);
     if (mkv && !P.isTrailer) prevspike_tick(mkv, vs == VID_PLAYING && P.live, t, b > t ? b - t : -1); /* (SB_PREVSPIKE only: seek previews measured) */
@@ -2791,11 +3373,18 @@ void player_tick(float dt) {
   /* a channel that loaded and shows no picture 12 s on (it answers, then nothing: a dead origin behind a CDN, a key
      refused, a playlist that never moves): its next stream, as an error would; the preview gives up the same way */
   if (live_title() && !P.isTrailer && P.started && !P.live && !P.failed && P.vidAt && !video_live() && now_() - P.vidAt > 12) { P.vidAt = 0; fail(T("This channel isn't broadcasting right now")); }
+  /* (#161: a trailer that never completes its load in 10 s: try the fallback URL, else fail instead of hanging) */
+  if (P.isTrailer && P.started && !P.live && !P.failed && P.vidAt && !video_live() && now_() - P.vidAt > 10) {
+    if (P.alt[0] && !P.altTried) { P.altTried = 1; P.vidAt = now_(); fprintf(stderr, "[trailer] load timed out after 10 s, trying fallback URL\n"); video_load(P.alt); tv_text_again(); }
+    else { P.vidAt = 0; video_unload(); fail(T("Trailer timed out")); }
+  }
   if (P.nx.tok && !P.nx.done && now_() >= P.nx.until) nx_finish();
   if (P.metaRetryAt && now_() >= P.metaRetryAt) { P.metaRetryAt = 0; if (!P.next.has || !P.videos) ask_meta(); }
   if (P.extRetryAt && now_() >= P.extRetryAt) { P.extRetryAt = 0; load_ext_subs(P.extTry + 1); }
   if (P.adxRetryAt && now_() >= P.adxRetryAt) { P.adxRetryAt = 0; load_addon_subs(P.adxTry + 1); }
+  if (P.audWaitAt && !P.audWaitOver && now_() >= P.audWaitAt) { P.audWaitOver = 1; auto_sub(); }
   if (P.embWaitAt && !P.embWaitOver && now_() >= P.embWaitAt) { P.embWaitOver = 1; auto_sub(); }
+  if (P.adxWaitAt && !P.adxWaitOver && now_() >= P.adxWaitAt) { P.adxWaitOver = 1; auto_sub(); }
   if (P.sameWaitAt && !P.sameWaitOver && now_() >= P.sameWaitAt) { P.sameWaitOver = 1; auto_sub(); }
   if (picWait && picsubs_known()) { picWait = 0; auto_sub(); }
   if (picPend && picsubs_known()) { int n = picPend - 1; picPend = 0; if (!strncmp(P.curSub, "emb:", 4) && atoi(P.curSub + 4) == n) set_emb_sub(n); } /* (the choice made while they were looked for) */
@@ -2832,7 +3421,7 @@ void player_tick(float dt) {
     if (P.ssOn && !paused()) ss_exit();
     /* (the player has no screensaver of its own any more: the app's one comes over a paused film) */
     if (paused()) { if (!P.pzSince) P.pzSince = now_(); } else P.pzSince = 0; /* (how long it has been paused, any way) */
-    int pz = paused() && P.mode != 2 && P.mode != 7 && !P.pw.on; if (pz && !P.pausedShown) { if (!P.pausedAt) P.pausedAt = now_(); if (now_() - P.pausedAt > 0.35) { P.pausedShown = 1; show_osd(1); } }
+    int pz = paused() && P.mode != 2 && P.mode != 7 && P.mode != 8 && !P.pw.on; if (pz && !P.pausedShown) { if (!P.pausedAt) P.pausedAt = now_(); if (now_() - P.pausedAt > 0.35) { P.pausedShown = 1; show_osd(1); } }
     else if (!pz) { P.pausedAt = 0; P.pausedShown = 0; }
     if (P.seekT >= 0 && now_() >= P.seekCommitAt) commit_seek();
     if (P.seekSnapAt) { static int stalled; double tn = now_(); /* (SB_SEEKSNAP: a committed seek's time to playing again, its picture there) */
@@ -2849,7 +3438,7 @@ void player_tick(float dt) {
     if (P.endGoAt && now_() >= P.endGoAt) { P.endGoAt = 0; go_next(); if (!P.open || P.closing) return; }
     check_prompt();
     if (P.prompt.autoN && (P.prompt.k == 1 || P.prompt.k == 2) && now_() - P.prompt.t0 >= P.prompt.adur && !paused()) prompt_go(0);
-    else if (P.prompt.autoN && P.prompt.k == 3 && now_() - P.prompt.t0 >= 10) { P.prompt.autoN = 0; next_auto(); }
+    else if (P.prompt.autoN && P.prompt.k == 3 && !P.sleepEndEp && now_() - P.prompt.t0 >= (P.prompt.adur > 0 ? P.prompt.adur : 10.0)) { P.prompt.autoN = 0; bingeCount++; next_auto(); }
     if (!P.live) return; /* a new episode is being found */
     const char *r = res_of_video(video_width(), video_height()); if (*r && !P.isTrailer) P.res = r;
     info_update();
@@ -2962,7 +3551,16 @@ static const CueIx *cue_ix(void) {
 static int sub_is_arabic(void) { const char *l = ""; /* the subtitles on are Arabic (a file's, an addon's or the film's own) */
   if (!strncmp(P.curSub, "ext:", 4)) l = P.pick.lang; else if (!strncmp(P.curSub, "emb:", 4)) { int n = atoi(P.curSub + 4); for (int i = 0; i < P.nEmb; i++) if (P.emb[i].idx == n) l = P.emb[i].lang; }
   return !strncasecmp(l, "ar", 2) && (!l[2] || l[2] == '-' || l[2] == '_' || !strcasecmp(l, "ara") || !strncasecmp(l, "arab", 4)); }
+/* (#127: Hebrew, Arabic, Persian, Urdu right-align by default in Auto mode) */
+static int sub_is_rtl(void) {
+  const char *l = "";
+  if (!strncmp(P.curSub, "ext:", 4)) l = P.pick.lang;
+  else if (!strncmp(P.curSub, "emb:", 4)) { int n = atoi(P.curSub + 4); for (int i = 0; i < P.nEmb; i++) if (P.emb[i].idx == n) l = P.emb[i].lang; }
+  if (!l || !*l) return 0;
+  return lang_match(l, "heb") || lang_match(l, "ara") || lang_match(l, "per") || lang_match(l, "urd") || !strncasecmp(l, "iw", 2);
+}
 static int subw(void) { return subfont_w(600); } /* (the subtitles' weight in the viewer's fonts) */
+static void sub_draw_outlined(const char *s, float x, float y, int px, uint32_t col, uint32_t ol, int al);
 static void draw_mkv_line(const MkvLine *l, float bx, float by, int px, uint32_t col, uint32_t ol, float bo, int align) {
   float lh = px * 1.35f; char buf[1024]; snprintf(buf, sizeof buf, "%s", l->t); char *lp[12]; int n = 0; for (char *c = strtok(buf, "\n"); c && n < 12; c = strtok(NULL, "\n")) lp[n++] = c;
   int an = l->an ? l->an : 2; float y = an >= 7 ? by : an >= 4 ? by - n * lh / 2 : by - n * lh; /* numpad: 7-9 hang from the point, 1-3 stand on it */
@@ -2970,22 +3568,27 @@ static void draw_mkv_line(const MkvLine *l, float bx, float by, int px, uint32_t
   if (bo > 0 && n) { float mw = 0; for (int i = 0; i < n; i++) mw = fmaxf(mw, text_width(lp[i], px, subw(), 0)); float x0 = align == ALIGN_CENTER ? bx - mw / 2 : align == ALIGN_RIGHT ? bx - mw : bx;
     gfx_rrect(x0 - 16, y - 2, mw + 32, n * lh + 4, 8, BLACK_A((int)(bo * 255))); } /* one box around the cue's lines, as an addon's (one per line overlapped by 4 px: a darker band between them) */
   for (int i = 0; i < n; i++) {
-    text_flags_on(0); /* (the outline: words only, a flag once over the fill: #114) */
-    for (int d = 0; d < 8; d++) { static const float ox[8] = { -2, 2, 0, 0, -1, 1, -1, 1 }, oy[8] = { 0, 0, -2, 2, -1, 1, 1, -1 }; text_draw(lp[i], bx + ox[d], y + oy[d] + (lh - text_line_height(px)) / 2, px, subw(), ol, 0, 0, align); }
-    text_flags_on(1);
-    text_draw(lp[i], bx, y + (lh - text_line_height(px)) / 2, px, subw(), col, 0, 0, align); y += lh; }
+    sub_draw_outlined(lp[i], bx, y + (lh - text_line_height(px)) / 2, px, col, ol, align); y += lh; } /* (the outline width and shadow chosen, as an addon's lines) */
 }
 static int subDrew; /* draw_subs put a line on screen this frame */
 /* a cue's lines, centred, their top at y: one box round them (the Background), each line's outline, then the line (the
    film's lines, and the Player studio's sample ones: mw the widest line) */
+static int sub_outline_px(void) { int w = atoi(store_get("subsOutlineW", "2")); return w < 1 ? 1 : w > 4 ? 4 : w; } /* (#5) */
+static int sub_shadow_mode(void) { const char *s = store_get("subsShadow", "off"); return !strcmp(s, "strong") ? 2 : !strcmp(s, "soft") ? 1 : 0; } /* (#5) */
+static void sub_draw_outlined(const char *s, float x, float y, int px, uint32_t col, uint32_t ol, int al) {
+  int ow = sub_outline_px(), sh = sub_shadow_mode();
+  text_flags_on(0);
+  if (sh) text_draw(s, x + (sh == 2 ? 4 : 3), y + (sh == 2 ? 5 : 3), px, subw(), BLACK_A(sh == 2 ? 210 : 130), 0, 0, al);
+  for (int d = 0; d < 8; d++) { static const float ox[8] = { -1, 1, 0, 0, -0.7f, 0.7f, -0.7f, 0.7f }, oy[8] = { 0, 0, -1, 1, -0.7f, 0.7f, 0.7f, -0.7f }; text_draw(s, x + ox[d] * ow, y + oy[d] * ow, px, subw(), ol, 0, 0, al); }
+  text_flags_on(1);
+  text_draw(s, x, y, px, subw(), col, 0, 0, al);
+}
 static void sub_lines_draw(char **lp, int lines, float mw, float y, int px, uint32_t col, uint32_t ol, float bo) {
-  float lh = px * 1.35f;
-  if (bo > 0) gfx_rrect(SB_W / 2 - mw / 2 - 16, y - 2, mw + 32, lines * lh + 4, 8, BLACK_A((int)(bo * 255))); /* one box around the lines, as the page's span */
+  float lh = px * 1.35f; int al = sub_align(); float bx = al == ALIGN_LEFT ? 100.0f : al == ALIGN_RIGHT ? SB_W - 100.0f : SB_W / 2.0f;
+  float x0 = al == ALIGN_CENTER ? bx - mw / 2 : al == ALIGN_RIGHT ? bx - mw : bx;
+  if (bo > 0) gfx_rrect(x0 - 16, y - 2, mw + 32, lines * lh + 4, 8, BLACK_A((int)(bo * 255))); /* one box around the lines, as the page's span */
   for (int i = 0; i < lines; i++) {
-    text_flags_on(0); /* (the outline: words only, a flag once over the fill: #114) */
-    for (int d = 0; d < 8; d++) { static const float ox[8] = { -2, 2, 0, 0, -1, 1, -1, 1 }, oy[8] = { 0, 0, -2, 2, -1, 1, 1, -1 }; text_draw(lp[i], SB_W / 2 + ox[d], y + oy[d] + (lh - text_line_height(px)) / 2, px, subw(), ol, 0, 0, ALIGN_CENTER); }
-    text_flags_on(1);
-    text_draw(lp[i], SB_W / 2, y + (lh - text_line_height(px)) / 2, px, subw(), col, 0, 0, ALIGN_CENTER); y += lh; }
+    sub_draw_outlined(lp[i], bx, y + (lh - text_line_height(px)) / 2, px, col, ol, al); y += lh; }
 }
 /* the picture track drawn here: its decoder open while it is the one on (core/picsubs.c), the playhead handed to it each
    frame (a jump is a seek), given up after three bad packets in a row (said, and the usual choice instead) */
@@ -3020,18 +3623,24 @@ static void draw_subs_lines(void) {
   if (asssubs_on() && (asssubs_ready() || demoAssOurs)) { (void)sub_style(); asssubs_draw(); subDrew = asssubs_visible(); return; } /* styled (libass): the viewer's brightness handed to its lines too (sub_style); between its lines the style's sample may show */
   /* (styled and its first frame not come yet, the file's fonts still loading: the lines plain meanwhile, as Plain draws them; never both) */
   if (picsubs_on()) { pics_draw(); return; } /* (pictures drawn here) */
+  int hiClean = !strcmp(store_get("subsStripHi", "false"), "true");
   if (!strncmp(P.curSub, "emb:", 4) && SL.mkv && !SL.tv && mkv) { /* the file's own lines (the TV draws them while it holds the track) */
-    MkvLine ls[8]; static char tb[4096]; int n = mkv_lines_at(mkv, atoi(P.curSub + 4), video_time() - P.subDelay, ls, 8, tb, sizeof tb); if (!n) return; subDrew = 1;
+    MkvLine ls[8]; static char tb[4096]; int n = mkv_lines_at(mkv, atoi(P.curSub + 4), video_time() - P.subDelay, ls, 8, tb, sizeof tb); if (!n) return;
     if (!SL.shown) { SL.shown = 1; fprintf(stderr, "[subs] first line on screen %.1f s after the choice: \"%.40s\"\n", now_() - SL.at, ls[0].t); }
     const SubStyle *sst = sub_style(); int px = sst->px; uint32_t col = sst->col, ol = sst->ol; float bo = sst->bo;
     float lh = px * 1.35f, stackY = SB_H - bottom; int en = atoi(P.curSub + 4), flat = 0; for (int i = 0; i < P.nEmb && i < 16; i++) if (P.emb[i].idx == en) flat = embKind[i] == 2; /* a SubStation track shown plain: its lines at the bottom in the viewer's style, as an addon's .ass is (no place, alignment or colour of the file's) */
-    for (int i = n - 1; i >= 0; i--) { const MkvLine *l = &ls[i]; MkvLine fl; if (flat) { fl = *l; fl.an = 0; fl.x = fl.y = -1; fl.color = 0; l = &fl; } int an = l->an ? l->an : 2, al = an % 3 == 1 ? ALIGN_LEFT : an % 3 == 0 ? ALIGN_RIGHT : ALIGN_CENTER;
+    for (int i = n - 1; i >= 0; i--) { const MkvLine *l = &ls[i]; MkvLine fl = *l; char cln[1024];
+      if (hiClean) { if (!strip_hi_text(fl.t, cln, sizeof cln)) continue; fl.t = cln; l = &fl; }
+      if (flat) { fl.an = 0; fl.x = fl.y = -1; fl.color = 0; l = &fl; }
+      subDrew = 1;
+      int an = l->an ? l->an : 2, al = (!l->an || align_idx() != 0) ? sub_align() : (an % 3 == 1 ? ALIGN_LEFT : an % 3 == 0 ? ALIGN_RIGHT : ALIGN_CENTER); /* (#127: preserve authored ASS/VTT alignment in Auto; apply RTL-aware Auto when unaligned or explicit override) */
       if (l->x >= 0 && l->y >= 0) draw_mkv_line(l, l->x / 100 * SB_W, l->y / 100 * SB_H, px, col, ol, bo, al); /* placed by the file */
       else if (an >= 7) draw_mkv_line(l, al == ALIGN_LEFT ? 80 : al == ALIGN_RIGHT ? SB_W - 80 : SB_W / 2, 70, px, col, ol, bo, al);
       else if (an >= 4) draw_mkv_line(l, al == ALIGN_LEFT ? 80 : al == ALIGN_RIGHT ? SB_W - 80 : SB_W / 2, SB_H / 2, px, col, ol, bo, al);
       else { int nl = 1; for (const char *c = l->t; *c; c++) if (*c == '\n') nl++; draw_mkv_line(l, al == ALIGN_LEFT ? 80 : al == ALIGN_RIGHT ? SB_W - 80 : SB_W / 2, stackY, px, col, ol, bo, al); stackY -= nl * lh; } } /* the dialogue stacks up from the bottom */
     return; }
-  if (!P.ncues || !strncmp(P.curSub, "emb", 3)) return; double t = video_time() - P.subDelay; const Cue *show[2]; int ns = 0;
+  if (!P.ncues || !strncmp(P.curSub, "emb", 3)) goto dual_draw;
+  { double t = video_time() - P.subDelay - P.audDelay; const Cue *show[2]; int ns = 0;
   const CueIx *ix = cue_ix();
   if (!ix->sorted) { for (int i = 0; i < P.ncues; i++) if (t >= P.cues[i].s && t <= P.cues[i].e) { if (ns < 2) show[ns++] = &P.cues[i]; else { show[0] = show[1]; show[1] = &P.cues[i]; } } }
   else { /* the last two cues showing at t: those starting by t (a binary search), back from there while an earlier one can still last until t */
@@ -3039,18 +3648,30 @@ static void draw_subs_lines(void) {
     const Cue *f[2]; int nf = 0;
     for (int i = lo - 1; i >= 0 && nf < 2; i--) { if (ix->maxE[i] < t) break; if (t >= P.cues[i].s && t <= P.cues[i].e) f[nf++] = &P.cues[i]; }
     if (nf == 2) { show[0] = f[1]; show[1] = f[0]; ns = 2; } else if (nf == 1) { show[0] = f[0]; ns = 1; } }
-  if (!ns) return; subDrew = 1;
+  if (ns) {
   if (!SL.shown) { SL.shown = 1; fprintf(stderr, "[subs] first line on screen %.1f s after the choice: \"%.40s\"\n", now_() - SL.at, show[0]->t); }
   const SubStyle *st = sub_style(); int px = st->px; uint32_t col = st->col, ol = st->ol; float bo = st->bo;
   float lh = px * 1.35f;
   /* the shown cues' lines, split and measured once while they stay up */
-  static struct { const Cue *a, *b; unsigned gen; int px, lines; char buf[4096]; char *lp[12]; float mw; } SC;
+  static struct { const Cue *a, *b; unsigned gen; int px, lines, hi; char buf[4096]; char *lp[12]; float mw; } SC;
   const Cue *ca = show[0], *cb = ns > 1 ? show[1] : NULL;
-  if (SC.a != ca || SC.b != cb || SC.gen != ix->gen || SC.px != px) { SC.a = ca; SC.b = cb; SC.gen = ix->gen; SC.px = px;
+  if (SC.a != ca || SC.b != cb || SC.gen != ix->gen || SC.px != px || SC.hi != hiClean) { SC.a = ca; SC.b = cb; SC.gen = ix->gen; SC.px = px; SC.hi = hiClean;
     char all[4096] = ""; for (int i = 0; i < ns; i++) { size_t l = strlen(all); snprintf(all + l, sizeof all - l, "%s%s", i ? "\n" : "", show[i]->t); }
-    SC.lines = 0; snprintf(SC.buf, sizeof SC.buf, "%s", all); for (char *c = strtok(SC.buf, "\n"); c && SC.lines < 12; c = strtok(NULL, "\n")) SC.lp[SC.lines++] = c;
+    SC.lines = 0;
+    if (hiClean) strip_hi_text(all, SC.buf, sizeof SC.buf); else snprintf(SC.buf, sizeof SC.buf, "%s", all);
+    for (char *c = strtok(SC.buf, "\n"); c && SC.lines < 12; c = strtok(NULL, "\n")) SC.lp[SC.lines++] = c;
     SC.mw = 0; for (int i = 0; i < SC.lines; i++) SC.mw = fmaxf(SC.mw, text_width(SC.lp[i], px, subw(), 0)); }
-  sub_lines_draw(SC.lp, SC.lines, SC.mw, SB_H - bottom - SC.lines * lh, px, col, ol, bo);
+  if (SC.lines > 0) { subDrew = 1; sub_lines_draw(SC.lp, SC.lines, SC.mw, SB_H - bottom - SC.lines * lh, px, col, ol, bo); } } }
+dual_draw:
+  if (P.dualOn && P.nDualCues > 0) { /* (#10: secondary bilingual subtitle rendered at top) */
+    double dt0 = video_time() - P.subDelay - P.audDelay; const Cue *dc = NULL;
+    for (int i = 0; i < P.nDualCues; i++) if (dt0 >= P.dualCues[i].s && dt0 <= P.dualCues[i].e) dc = &P.dualCues[i];
+    if (dc) { const SubStyle *st = sub_style(); int dpx = (int)(st->px * 0.82f); if (dpx < 20) dpx = 20;
+      char db[1024]; if (hiClean) strip_hi_text(dc->t, db, sizeof db); else snprintf(db, sizeof db, "%s", dc->t);
+      char *dlp[6]; int dn = 0; float dmw = 0;
+      for (char *c = strtok(db, "\n"); c && dn < 6; c = strtok(NULL, "\n")) { dlp[dn++] = c; dmw = fmaxf(dmw, text_width(c, dpx, subw(), 0)); }
+      if (dn) { gfx_opacity_push(0.85f); sub_lines_draw(dlp, dn, dmw, 54.0f, dpx, st->col, st->ol, st->bo); gfx_opacity_pop(); } }
+  }
 }
 /* while the position is set: a sample line in the viewer's style where the subtitles will sit, when none shows */
 static void draw_subs_(void);
@@ -3062,12 +3683,11 @@ static void draw_subs_(void) {
   if (player_sub_scope() == 2) return; /* (the TV draws them: no sample of ours over its lines) */ /* a styled track: its own lines show the style being set (the file's nearest one when none is due), never a plain sample over them */
   if (a <= 0.01f || subDrew) return;
   const SubStyle *st = sub_style(); int px = st->px; float lh = px * 1.35f, y = SB_H - P.subB.v - lh; const char *t = P.styK == 6 || sub_is_arabic() ? "\xd8\xb3\xd8\xaa\xd8\xb8\xd9\x87\xd8\xb1\x20\xd8\xa7\xd9\x84\xd8\xaa\xd8\xb1\xd8\xac\xd9\x85\xd8\xa9\x20\xd9\x87\xd9\x86\xd8\xa7" : T("Subtitles appear here"); /* (Arabic subtitles, or their font being set: the sample in Arabic) */ float tw = text_width(t, px, subw(), 0);
+  int al = sub_align(); float bx = al == ALIGN_LEFT ? 100.0f : al == ALIGN_RIGHT ? SB_W - 100.0f : SB_W / 2.0f;
+  float x0 = al == ALIGN_CENTER ? bx - tw / 2 : al == ALIGN_RIGHT ? bx - tw : bx;
   gfx_opacity_push(a * 0.9f);
-  if (st->bo > 0) gfx_rrect(SB_W / 2 - tw / 2 - 16, y - 2, tw + 32, lh + 4, 8, BLACK_A((int)(st->bo * 255)));
-  text_flags_on(0); /* (the outline: words only, a flag once over the fill: #114) */
-  for (int d = 0; d < 8; d++) { static const float ox[8] = { -2, 2, 0, 0, -1, 1, -1, 1 }, oy[8] = { 0, 0, -2, 2, -1, 1, 1, -1 }; text_draw(t, SB_W / 2 + ox[d], y + oy[d] + (lh - text_line_height(px)) / 2, px, subw(), st->ol, 0, 0, ALIGN_CENTER); }
-  text_flags_on(1);
-  text_draw(t, SB_W / 2, y + (lh - text_line_height(px)) / 2, px, subw(), st->col, 0, 0, ALIGN_CENTER);
+  if (st->bo > 0) gfx_rrect(x0 - 16, y - 2, tw + 32, lh + 4, 8, BLACK_A((int)(st->bo * 255)));
+  sub_draw_outlined(t, bx, y + (lh - text_line_height(px)) / 2, px, st->col, st->ol, al);
   gfx_opacity_pop();
 }
 /* seek previews on the TV (core/seekprev): a scrub with the remote shows the picture at its time over the seek pill,
@@ -3196,8 +3816,21 @@ static void bar_draw(const BarV *b) {
       if (b->skipsOk && d > 0) { const PSeg *segs = b->seg; for (int i = 0; i < 3; i++) if (segs[i].has) { float a = (float)(segs[i].s / d), w = (float)((segs[i].e - segs[i].s) / d); if (w < 0.004f) w = 0.004f; gfx_rrect(tx + tw * a, ty, tw * w, th, 3, WHITE_A(128)); } }
       gfx_rrect_h(tx, ty, tw * p, th, 3, ACC, ACC2);
       if (chs) gfx_clip_pop(); }
+    if (!lv && d > 0 && abA >= 0) { /* (v1.2.10: A-B loop markers on seek bar) */
+      float pa = clampf((float)(abA / d), 0, 1);
+      if (abB > abA) { float pb = clampf((float)(abB / d), 0, 1); gfx_rrect(tx + tw * pa, ty - 1, fmaxf(4, tw * (pb - pa)), th + 2, 3, RGBA(251, 191, 36, 175)); gfx_rrect(tx + tw * pb - 2, ty - 7, 4, th + 14, 2, RGB(251, 191, 36)); }
+      gfx_rrect(tx + tw * pa - 2, ty - 7, 4, th + 14, 2, RGB(251, 191, 36));
+    }
     float kx = tx + roundf(tw * p);
-    if (b->knA > 0.001f && !lv) { gfx_opacity_push(b->knA); if (f || sk) gfx_circle(kx, trkC, 15, WHITE_A(255)); else gfx_circle(kx, trkC, 9, WHITE_A(255)); gfx_opacity_pop(); }
+    if (b->knA > 0.001f && !lv) {
+      static LgSpring knPress = { 0, 0 }; static float knLastX, knStr; static double knT;
+      double now = now_(); float dt = knT > 0 ? (float)(now - knT) : 0.016f; knT = now; if (dt > 0.05f) dt = 0.016f;
+      lg_spring_step(&knPress, (f || sk) ? 1.0f : 0.0f, LG_PRESS_W, LG_PRESS_Z, dt);
+      lglass_stretch(&knStr, &knLastX, kx, dt);
+      gfx_opacity_push(b->knA);
+      lglass_lens_thumb(kx, trkC, 10.0f, knPress.x, knStr);
+      gfx_opacity_pop();
+    }
     if (b->hvA > 0.001f && d > 0) { char ht[16]; fmt_time(b->hvP * d, ht, sizeof ht); float bw = text_width(ht, 24, 700, 0) + 28, bh = 14 + text_line_height(24), bx2 = tx + roundf(tw * b->hvP) - bw / 2, by2 = ty + th - 26 - bh;
       gfx_opacity_push(b->hvA); gfx_rrect(bx2, by2, bw, bh, 12, RGBA(14, 12, 22, 219)); gfx_ring(bx2, by2, bw, bh, 12, 1, WHITE_A(36)); text_draw(ht, bx2 + 14, by2 + 7, 24, 700, WHITE_A(255), 0, 0, ALIGN_LEFT); gfx_opacity_pop();
       if (b->hvPic) prev_pic(b->hvP * d, bx2 + bw / 2, by2, b->hvA); } /* (its picture over it) */
@@ -3221,6 +3854,107 @@ static void draw_osd(void) {
   float W = SB_W, H = SB_H, bx = 72, rowTop = H - 54 - 94, L25 = text_line_height(25), barTop = rowTop - 30 - L25, ttlBot = barTop - 32;
   bake();
   /* the shades: the bottom for the controls, the top for the clock, the vignette when paused */
+  /* #12 Cinema Ambient Mode (webOS): exact letterbox/pillarbox-only living glow from title palette + blurred artwork wash */
+  if (P.live && !P.isTrailer && !strcmp(P.aspect, "fit")) {
+    const char *ag = store_get("ambientGlow", "subtle");
+    if (strcmp(ag, "off") != 0) {
+      int vw = video_width(), vh = video_height();
+      if (vw > 0 && vh > 0) {
+        float fit = fminf(W / (float)vw, H / (float)vh);
+        float fw = vw * fit, fh = vh * fit;
+        float fx = (W - fw) * 0.5f, fy = (H - fh) * 0.5f;
+        int pillar = fx >= 8.0f, letter = fy >= 8.0f;
+        if (pillar || letter) {
+          /* Extract 2-tone cinematic palette from playing title's artwork (smoothly interpolated, OLED-safe drift) */
+          static char ambFor[SB_ID]; static uint32_t ambTgtA, ambTgtB, ambCurA, ambCurB; static int ambReady;
+          if (strcmp(ambFor, P.id) != 0) {
+            snprintf(ambFor, sizeof ambFor, "%s", P.id);
+            ambTgtA = ACC2 | 0xff000000u; ambTgtB = ACC | 0xff000000u;
+            if (!ambCurA) { ambCurA = ambTgtA; ambCurB = ambTgtB; }
+            ambReady = 0;
+          }
+          const char *artSrc = P.bg[0] ? P.bg : P.poster;
+          if (!ambReady && artSrc[0]) {
+            Palette pal;
+            if (img_palette(artSrc, 320, 180, 0, &pal) == 1) {
+              ambReady = 1;
+              Swatch s1 = pal.vibrant.ok ? pal.vibrant : pal.light.ok ? pal.light : pal.muted;
+              Swatch s2 = pal.muted.ok && fabsf(pal.muted.h - s1.h) > 18.0f ? pal.muted : (pal.dark.ok ? pal.dark : s1);
+              if (s1.ok) {
+                float sat1 = clampf(s1.s * 1.15f, 0.35f, 0.88f), lit1 = clampf(s1.l, 0.38f, 0.62f);
+                ambTgtA = hsl2rgb(s1.h, sat1, lit1);
+                float h2 = s2.ok ? s2.h : fmodf(s1.h + 38.0f, 360.0f);
+                float sat2 = clampf((s2.ok ? s2.s : s1.s) * 1.05f, 0.28f, 0.82f), lit2 = clampf(s2.ok ? s2.l : 0.42f, 0.32f, 0.55f);
+                ambTgtB = hsl2rgb(h2, sat2, lit2);
+              }
+            }
+          }
+          float lk = clampf(app_dt() * 1.8f, 0.01f, 0.12f);
+          ambCurA = col_mix(ambCurA, ambTgtA, lk);
+          ambCurB = col_mix(ambCurB, ambTgtB, lk);
+          int vivid = !strcmp(ag, "vivid");
+          float dimF = 1.0f - 0.55f * P.dim.v;
+          float oledF = 1.0f - clampf(atoi(store_get("oledDim", "0")) / 100.0f, 0.0f, 0.6f);
+          float tm = (float)now_();
+          float breath = 0.88f + 0.12f * sinf(tm * 0.55f);
+          float baseA = (vivid ? 0.36f : 0.18f) * breath * dimF * oledF;
+          float drift1 = sinf(tm * 0.27f) * 64.0f, drift2 = cosf(tm * 0.21f) * 58.0f;
+          GLuint rad = gfx_radial_tex();
+          float asp = 16.0f / 9.0f;
+          GLuint artTex = artSrc[0] ? img_get(artSrc, 640, 360, &asp) : 0;
+          float washA = (vivid ? 0.20f : 0.10f) * dimF * oledF;
+          if (pillar) {
+            float rw = W - (fx + fw);
+            /* Left pillarbox bar: [0 .. fx] */
+            gfx_clip_push(0, 0, fx, H);
+            if (artTex && washA > 0.01f) {
+              gfx_image(artTex, -40, -24 + drift1 * 0.15f, fx + 80, H + 48, 0, WHITE_A((int)(255 * washA)), 0, 0, 0.35f, 1);
+              gfx_rrect_h(0, 0, fx, H, 0, BLACK_A(215), BLACK_A(55));
+            }
+            float rx = fx * 1.55f, ry = H * 0.56f;
+            gfx_alpha_tex(rad, fx - rx, H * 0.30f + drift1 - ry, rx * 2, ry * 2, col_alpha(ambCurA, baseA));
+            gfx_alpha_tex(rad, fx - rx, H * 0.72f + drift2 - ry, rx * 2, ry * 2, col_alpha(ambCurB, baseA * 0.92f));
+            gfx_rrect_h(fx - 8, 0, 8, H, 0, BLACK_A(0), BLACK_A(85)); /* soft optical seam at video border */
+            gfx_clip_pop();
+            /* Right pillarbox bar: [fx+fw .. W] */
+            gfx_clip_push(fx + fw, 0, rw, H);
+            if (artTex && washA > 0.01f) {
+              gfx_image(artTex, fx + fw - 40, -24 - drift1 * 0.15f, rw + 80, H + 48, 0, WHITE_A((int)(255 * washA)), 0.65f, 0, 1, 1);
+              gfx_rrect_h(fx + fw, 0, rw, H, 0, BLACK_A(55), BLACK_A(215));
+            }
+            gfx_alpha_tex(rad, fx + fw - rx, H * 0.34f - drift2 - ry, rx * 2, ry * 2, col_alpha(ambCurB, baseA));
+            gfx_alpha_tex(rad, fx + fw - rx, H * 0.70f - drift1 - ry, rx * 2, ry * 2, col_alpha(ambCurA, baseA * 0.92f));
+            gfx_rrect_h(fx + fw, 0, 8, H, 0, BLACK_A(85), BLACK_A(0));
+            gfx_clip_pop();
+          } else if (letter) {
+            float bh = H - (fy + fh);
+            /* Top letterbox bar: [0 .. fy] */
+            gfx_clip_push(0, 0, W, fy);
+            if (artTex && washA > 0.01f) {
+              gfx_image(artTex, -32 + drift1 * 0.2f, -20, W + 64, fy + 40, 0, WHITE_A((int)(255 * washA)), 0, 0, 1, 0.25f);
+              gfx_rrect_v(0, 0, W, fy, 0, BLACK_A(215), BLACK_A(55));
+            }
+            float rx = W * 0.54f, ry = fy * 1.75f;
+            gfx_alpha_tex(rad, W * 0.30f + drift1 - rx, fy - ry, rx * 2, ry * 2, col_alpha(ambCurA, baseA));
+            gfx_alpha_tex(rad, W * 0.72f + drift2 - rx, fy - ry, rx * 2, ry * 2, col_alpha(ambCurB, baseA * 0.92f));
+            gfx_rrect_v(0, fy - 6, W, 6, 0, BLACK_A(0), BLACK_A(80));
+            gfx_clip_pop();
+            /* Bottom letterbox bar: [fy+fh .. H] (extra subtle attenuation so bottom subtitles stay crisp) */
+            float botMul = 0.82f;
+            gfx_clip_push(0, fy + fh, W, bh);
+            if (artTex && washA > 0.01f) {
+              gfx_image(artTex, -32 - drift1 * 0.2f, fy + fh - 20, W + 64, bh + 40, 0, WHITE_A((int)(255 * washA * botMul)), 0, 0.75f, 1, 1);
+              gfx_rrect_v(0, fy + fh, W, bh, 0, BLACK_A(55), BLACK_A(215));
+            }
+            gfx_alpha_tex(rad, W * 0.34f - drift2 - rx, fy + fh - ry, rx * 2, ry * 2, col_alpha(ambCurB, baseA * botMul));
+            gfx_alpha_tex(rad, W * 0.70f - drift1 - rx, fy + fh - ry, rx * 2, ry * 2, col_alpha(ambCurA, baseA * 0.92f * botMul));
+            gfx_rrect_v(0, fy + fh, W, 6, 0, BLACK_A(80), BLACK_A(0));
+            gfx_clip_pop();
+          }
+        }
+      }
+    }
+  }
   if (P.dim.v > 0.001f) { gfx_opacity_push(P.dim.v); gfx_rrect_v(0, H * 0.44f, W, H * 0.56f * 0.54f, 0, BLACK_A(0), BLACK_A(140)); gfx_rrect_v(0, H * 0.44f + H * 0.56f * 0.54f, W, H * 0.56f * 0.46f, 0, BLACK_A(140), BLACK_A(224)); gfx_opacity_pop(); }
   if (P.dimT.v > 0.001f) { gfx_opacity_push(P.dimT.v); gfx_rrect_v(0, 0, W, 240, 0, BLACK_A(140), BLACK_A(0)); gfx_opacity_pop(); }
   if (P.vig.v > 0.001f) gfx_alpha_tex(vigTex, 0, 0, W, H, BLACK_A((int)(255 * P.vig.v)));
@@ -3228,28 +3962,136 @@ static void draw_osd(void) {
   /* buffering: a quarter of the ring turning */
   if (P.bufA.v > 0.001f) { gfx_opacity_push(P.bufA.v); float cx = W / 2, cy = H / 2 - 62 + 40; gfx_ring(cx - 40, cy - 40, 80, 80, 40, 5, WHITE_A(36));
     float ph = clock_ph(0.9) * 6.2832f; for (int i = 0; i <= 20; i++) { float an = ph - 2.356f + 1.5708f * i / 20; gfx_circle(cx + cosf(an) * 37.5f, cy + sinf(an) * 37.5f, 2.5f, ACC2); }
-    xline_draw(&stX[1], status, cx, cy + 40 + 22, 24, WHITE_A(204), 0, ALIGN_CENTER); gfx_opacity_pop(); }
-  /* top left, as the film starts, for 6 s (under the peers chip while the controls show it): one glass pill like the peers chip, the age in a small
-     accent badge, then what for, each with three small dots for how much; the reasons come in one after the other */
-  if (P.pgA.v > 0.001f) { float x = 72 + P.pgY.v, y = 52 + (46 + 14) * fmaxf(P.p2pA.v, P.srcA.v), h = 52, t = (float)(now_() - P.pg.at); char ag[40]; if (P.pg.age > 0) snprintf(ag, sizeof ag, "%d+", P.pg.age); else snprintf(ag, sizeof ag, "%s", T("All ages"));
-    static float nw[PG_CATS]; static unsigned lg; if (lg != i18n_gen() || !nw[0]) { lg = i18n_gen(); for (int c = 0; c < PG_CATS; c++) nw[c] = text_width(parental_cat_name(c), 22, 600, 0); }
-    float bw = text_width(ag, 25, 800, 0) + 22, /* (the age a step above the rest) */ w = 9 + bw + 16; for (int i = 0; i < P.pg.g.n; i++) w += nw[P.pg.g.cat[i]] + 9 + 2 * 10 + 7 + (i + 1 < P.pg.g.n ? 20 : 18); if (!P.pg.g.n) w = 9 + bw + 9; /* (the age alone) */
+    /* smart buffer & network status glass capsule beneath the buffering spinner */
+    { char netLine[200] = ""; double ahead = video_buffered_end() - video_time(); if (ahead < 0) ahead = 0;
+      int active = 0;
+      if (status[0]) {
+        if (P.isP2p && P.p2pLine[0]) { snprintf(netLine, sizeof netLine, "%s  \xc2\xb7  %s", status, P.p2pLine); active = 1; }
+        else snprintf(netLine, sizeof netLine, "%s", status);
+      } else if (P.isP2p && P.p2pLine[0]) {
+        active = 1;
+        if (ahead >= 0.5) snprintf(netLine, sizeof netLine, "%s  \xc2\xb7  +%.0f s", P.p2pLine, ahead);
+        else snprintf(netLine, sizeof netLine, "%s", P.p2pLine);
+      } else if (ahead >= 0.5) {
+        active = 1;
+        snprintf(netLine, sizeof netLine, "%s  \xc2\xb7  +%.1f s", T("Buffering"), ahead);
+      } else {
+        snprintf(netLine, sizeof netLine, "%s", T("Buffering…"));
+      }
+      float tw = text_width(netLine, 22, 700, 0), ph2 = 44, pw2 = 18 + 10 + 12 + tw + 22;
+      float px2 = cx - pw2 / 2, py2 = cy + 56;
+      lglass_shell(px2, py2, pw2, ph2, ph2 / 2, RGBA(12, 11, 20, 190), 1);
+      gfx_ring(px2, py2, pw2, ph2, ph2 / 2, 1.2f, WHITE_A(40));
+      float pulse = 0.65f + 0.35f * sinf((float)now_() * 4);
+      gfx_circle(px2 + 23, py2 + ph2 / 2, 5, col_alpha(active ? RGB(0x4a, 0xde, 0x80) : RGB(0xf5, 0xb4, 0x2a), pulse));
+      text_draw(netLine, px2 + 38, py2 + (ph2 - text_line_height(22)) / 2, 22, 700, WHITE_A(240), 0, 0, ALIGN_LEFT);
+      /* (#11: after 6s of continuous buffering on a non-local stream, offer a 1-press escape to try another source) */
+      static double stallT0;
+      if (P.bufA.v > 0.6f && !P.isTrailer && !live_title()) {
+        if (!stallT0) stallT0 = now_();
+        if (now_() - stallT0 >= 6.0 && !P.mode) {
+          const char *sl = T("Stalling? Open Sources to switch stream");
+          float sw = text_width(sl, 19, 700, 0) + 34, sh = 36, sx = cx - sw / 2, sy = py2 + ph2 + 12;
+          gfx_rrect(sx, sy, sw, sh, sh / 2, RGBA(245, 180, 42, 34));
+          gfx_ring(sx, sy, sw, sh, sh / 2, 1.1f, RGBA(245, 180, 42, 145));
+          text_draw(sl, sx + sw / 2, sy + (sh - text_line_height(19)) / 2, 19, 700, RGB(0xfd, 0xd8, 0x62), 0, 0, ALIGN_CENTER);
+        }
+      } else stallT0 = 0;
+    }
+    gfx_opacity_pop(); }
+  /* top left, as the film starts, for 6-8 s: bold high-contrast Parents Guide pill with intensity color-coding
+     (Mild = emerald, Moderate = amber, Severe = crimson) so it stays crisp even over bright HDR scenes */
+  if (P.pgA.v > 0.001f) {
+    float x = 72 + P.pgY.v, y = 52 + (46 + 14) * fmaxf(P.p2pA.v, P.srcA.v), h = 64, t = (float)(now_() - P.pg.at);
+    char ag[40]; if (P.pg.age > 0) snprintf(ag, sizeof ag, "%d+", P.pg.age); else snprintf(ag, sizeof ag, "%s", T("All ages"));
+    static float nw[PG_CATS]; static unsigned lg; if (lg != i18n_gen() || !nw[0]) { lg = i18n_gen(); for (int c = 0; c < PG_CATS; c++) nw[c] = text_width(parental_cat_name(c), 25, 700, 0); }
+    int shown = 0, anyLvl = 0, maxLvl = 0;
+    for (int i = 0; i < P.pg.g.n; i++) if (P.pg.g.c[i].lvl > 0) { shown++; anyLvl = 1; if (P.pg.g.c[i].lvl > maxLvl) maxLvl = P.pg.g.c[i].lvl; }
+    uint32_t topCol = maxLvl >= PG_SEVERE ? RGB(0xef, 0x44, 0x44) : maxLvl == PG_MODERATE ? RGB(0xf5, 0x9e, 0x0b) : RGB(0x22, 0xc5, 0x5e);
+    if (!anyLvl && P.pg.age >= 17) topCol = RGB(0xef, 0x44, 0x44);
+    else if (!anyLvl && P.pg.age >= 13) topCol = RGB(0xf5, 0x9e, 0x0b);
+    float bw = text_width(ag, 28, 800, 0) + 28, w = 10 + bw + 14;
+    for (int i = 0; i < P.pg.g.n; i++) if (P.pg.g.c[i].lvl > 0) w += (16 + nw[P.pg.g.c[i].cat] + 12 + 3 * 13 + 10) + (--shown ? 10 : 12);
+    if (!anyLvl) w = 10 + bw + 10;
+    float fitK = w > SB_W - 144 ? (SB_W - 144) / w : 1.0f;
     gfx_opacity_push(P.pgA.v);
-    if (!P.pg.g.n) { /* the age alone: one pill, the official rating beside it when there is one ("TV-MA · 16+") */
+    if (!anyLvl) {
       char one[200]; int same = !P.pg.cert[0] || !strcmp(P.pg.cert, ag) || (atoi(P.pg.cert) == P.pg.age && strchr(P.pg.cert, '+')); snprintf(one, sizeof one, same ? "%s" : "%s  ·  %s", same ? ag : P.pg.cert, ag);
-      if (P.pg.desc[0]) { size_t l = strlen(one); snprintf(one + l, sizeof one - l, "  ·  %s", P.pg.desc); } /* and what for, as the rating says */
-      float ow = text_width(one, 25, 800, 0) + 48; lglass_shell(x, y, ow, h, h / 2, RGBA(10, 12, 22, 150), 1); text_draw(one, x + ow / 2, y + (h - text_line_height(25)) / 2, 25, 800, WHITE_A(250), 0, 0, ALIGN_CENTER);
-      gfx_opacity_pop(); }
-    else {
-    lglass_shell(x, y, w, h, h / 2, RGBA(10, 12, 22, 150), 1);
-    float bx = x + 7, by = y + 7; gfx_rrect(bx, by, bw, h - 14, (h - 14) / 2, acc_a(0.35f)); text_draw(ag, bx + bw / 2, by + (h - 14 - text_line_height(25)) / 2, 25, 800, WHITE_A(255), 0, 0, ALIGN_CENTER);
-    float rx = bx + bw + 16, ry = y + (h - text_line_height(22)) / 2, cy = y + h / 2;
-    for (int i = 0; i < P.pg.g.n; i++) { float k = (t - 0.25f - i * 0.12f) / 0.35f; k = k < 0 ? 0 : k > 1 ? 1 : k; k = 1 - (1 - k) * (1 - k); int c = P.pg.g.cat[i], lv = P.pg.g.lvl[i];
-      if (k > 0.004f) { gfx_opacity_push(k); text_draw(parental_cat_name(c), rx, ry, 22, 600, WHITE_A(225), 0, 0, ALIGN_LEFT);
-        for (int d = 0; d < 3; d++) gfx_circle(rx + nw[c] + 9 + 3.5f + d * 10, cy, 3.5f, d < lv ? (lv == PG_SEVERE ? RGB(0xf0, 0xb9, 0x4a) : WHITE_A(220)) : WHITE_A(55));
-        gfx_opacity_pop(); }
-      rx += nw[c] + 9 + 2 * 10 + 7 + 20; }
-    gfx_opacity_pop(); } }
+      if (P.pg.desc[0]) { size_t l = strlen(one); snprintf(one + l, sizeof one - l, "  ·  %s", P.pg.desc); }
+      float ow = fminf(text_width(one, 27, 800, 0) + 56, SB_W - 144);
+      gfx_shadow(x, y + 8, ow, h, h / 2, 28, BLACK_A(140));
+      gfx_rrect_v(x, y, ow, h, h / 2, RGBA(14, 15, 24, 232), RGBA(8, 9, 15, 238));
+      gfx_ring(x, y, ow, h, h / 2, 1.5f, col_alpha(topCol, 0.72f));
+      txt_sh(one, x + ow / 2, y + (h - text_line_height(27)) / 2, 27, 800, WHITE_A(255), 0, ow - 32, ALIGN_CENTER, 180);
+      gfx_opacity_pop();
+    } else {
+      gfx_scale_push(fitK, fitK, x, y);
+      gfx_shadow(x, y + 8, w, h, h / 2, 30, BLACK_A(145));
+      gfx_shadow(x, y + 4, w, h, h / 2, 20, col_alpha(topCol, 0.24f));
+      gfx_rrect_v(x, y, w, h, h / 2, RGBA(14, 15, 24, 230), RGBA(8, 9, 15, 238));
+      gfx_rrect_v(x, y, w, h * 0.42f, h / 2, WHITE_A(16), WHITE_A(0));
+      gfx_ring(x, y, w, h, h / 2, 1.5f, col_alpha(topCol, 0.65f));
+      /* bold severity-colored age badge */
+      float bx = x + 8, by = y + 8, bh = h - 16;
+      gfx_shadow(bx, by + 3, bw, bh, bh / 2, 14, col_alpha(topCol, 0.45f));
+      gfx_rrect_v(bx, by, bw, bh, bh / 2, col_mix(topCol, WHITE_A(255), 0.14f), topCol);
+      gfx_ring(bx, by, bw, bh, bh / 2, 1.2f, WHITE_A(90));
+      txt_sh(ag, bx + bw / 2, by + (bh - text_line_height(28)) / 2, 28, 800, WHITE_A(255), 0, 0, ALIGN_CENTER, 150);
+      /* intensity-colored category chips */
+      float rx = bx + bw + 14, cy = y + h / 2, ch = h - 18, cby = y + 9;
+      for (int i = 0; i < P.pg.g.n; i++) {
+        const ParCat *pc = &P.pg.g.c[i]; if (pc->lvl <= 0) continue;
+        float k = (t - 0.18f - i * 0.10f) / 0.28f; k = k < 0 ? 0 : k > 1 ? 1 : k; k = 1 - (1 - k) * (1 - k);
+        int c = pc->cat, lv = pc->lvl;
+        uint32_t sc = lv >= PG_SEVERE ? RGB(0xef, 0x44, 0x44) : lv == PG_MODERATE ? RGB(0xf5, 0x9e, 0x0b) : RGB(0x22, 0xc5, 0x5e);
+        float cw = 16 + nw[c] + 12 + 3 * 13 + 10;
+        if (k > 0.004f) {
+          gfx_opacity_push(k);
+          gfx_rrect(rx, cby, cw, ch, ch / 2, col_alpha(sc, 0.20f));
+          gfx_ring(rx, cby, cw, ch, ch / 2, 1.2f, col_alpha(sc, 0.62f));
+          txt_sh(parental_cat_name(c), rx + 16, cby + (ch - text_line_height(25)) / 2, 25, 700, WHITE_A(255), 0, 0, ALIGN_LEFT, 170);
+          float dx0 = rx + 16 + nw[c] + 12 + 5;
+          for (int d = 0; d < 3; d++) {
+            float dx = dx0 + d * 13;
+            if (d < lv) {
+              gfx_circle(dx, cy, 7.5f, col_alpha(sc, 0.35f));
+              gfx_circle(dx, cy, 5.0f, sc);
+            } else {
+              gfx_circle(dx, cy, 4.0f, WHITE_A(52));
+            }
+          }
+          gfx_opacity_pop();
+        }
+        rx += cw + 10;
+      }
+      /* the full notice: bold high-contrast detail pill with severity badge + crisp readable text */
+      if (!strcmp(store_get("pgNotice", "full"), "full")) {
+        int top = -1; float bs = -1; for (int i = 0; i < P.pg.g.n; i++) { const ParCat *pc = &P.pg.g.c[i]; if (pc->lvl > 0 && pc->score > bs) { bs = pc->score; top = i; } }
+        if (top >= 0) {
+          const ParCat *pc = &P.pg.g.c[top]; const char *ex = "";
+          for (int e = 0; e < pc->nex; e++) if (!pc->ex[e].spoiler || !strcmp(store_get("pgSpoilers", "blur"), "show")) { ex = pc->ex[e].t; break; }
+          uint32_t dc = pc->lvl >= PG_SEVERE ? RGB(0xef, 0x44, 0x44) : pc->lvl == PG_MODERATE ? RGB(0xf5, 0x9e, 0x0b) : RGB(0x22, 0xc5, 0x5e);
+          char pref[128], body[360];
+          snprintf(pref, sizeof pref, "%s · %s", parental_cat_name(pc->cat), parental_level_name(pc->lvl));
+          if (ex[0]) snprintf(body, sizeof body, "%s", ex);
+          else { char n[12]; snprintf(n, sizeof n, "%d", pc->total); snprintf(body, sizeof body, "%s", T1("Based on {n} votes", "n", n)); }
+          float pw = text_width(pref, 22, 800, 0), bw2 = text_width(body, 22, 600, 0);
+          float lw = fminf(20 + 12 + 10 + pw + 14 + bw2 + 24, 1120.0f / fitK), ly = y + h + 10, lh2 = 46;
+          gfx_shadow(x, ly + 6, lw, lh2, lh2 / 2, 22, BLACK_A(135));
+          gfx_rrect_v(x, ly, lw, lh2, lh2 / 2, RGBA(12, 13, 21, 228), RGBA(8, 9, 15, 236));
+          gfx_ring(x, ly, lw, lh2, lh2 / 2, 1.3f, col_alpha(dc, 0.55f));
+          gfx_circle(x + 22, ly + lh2 / 2, 8.0f, col_alpha(dc, 0.32f));
+          gfx_circle(x + 22, ly + lh2 / 2, 5.0f, dc);
+          float tx = x + 38, ty = ly + (lh2 - text_line_height(22)) / 2;
+          txt_sh(pref, tx, ty, 22, 800, col_mix(dc, WHITE_A(255), 0.25f), 0, 0, ALIGN_LEFT, 160);
+          tx += pw + 14;
+          txt_sh(body, tx, ty, 22, 600, WHITE_A(250), 0, lw - (tx - x) - 20, ALIGN_LEFT, 170);
+        }
+      }
+      gfx_scale_pop();
+      gfx_opacity_pop();
+    }
+  }
   /* top left, with the controls: a torrent's peers and speed */
   if (P.p2pA.v > 0.001f) { gfx_opacity_push(P.p2pA.v); static TMemo p2W; float tw = tm_width(&p2W, P.p2pLine, 24, 600, 0), w = 16 + 10 + 12 + tw + 20 + 4;
     lglass_shell(72, 52, w, 46, 23, RGBA(10, 12, 22, 150), 1); gfx_circle(72 + 2 + 16 + 5, 52 + 23, 5, RGB(0x4a, 0xde, 0x80));
@@ -3267,6 +4109,17 @@ static void draw_osd(void) {
       static char s[64]; static long sMin = -1; static unsigned sLg; /* made again when its minute or the language changes */
       if ((long)(t / 60) != sMin || sLg != i18n_gen()) { sMin = (long)(t / 60); sLg = i18n_gen(); struct tm tm; localtime_r(&t, &tm); char e[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, e, sizeof e); snprintf(s, sizeof s, "%s", T1("Ends at {t}", "t", e)); text_upper(s, sizeof s); }
       txt_sh(s, W - 64, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(178), 1.6f, 0, ALIGN_RIGHT, 128); } /* a quiet line just under the clock's glass, in line with the time */
+    if (P.sleepAt > 0 || P.sleepEndEp) { /* (v1.2.3 QoL: live sleep timer countdown under clock) */
+      char sb[64];
+      if (P.sleepEndEp) snprintf(sb, sizeof sb, "%s", T("Sleep timer: End of episode"));
+      else { int left = (int)ceil((P.sleepAt - now_()) / 60.0); if (left < 1) left = 1; char ms[12]; snprintf(ms, sizeof ms, "%d", left); snprintf(sb, sizeof sb, "%s", T1("Sleep in {n} min", "n", ms)); }
+      txt_sh(sb, W - 64, 46 + text_line_height(38) / 2 + 38 + 44, 19, 600, WHITE_A(195), 1.0f, 0, ALIGN_RIGHT, 128); }
+    if (abA >= 0 && !live_bcast()) { /* (v1.2.10: A-B loop badge under clock) */
+      char fa[20], fb[20], ab[64]; fmt_time(abA, fa, sizeof fa);
+      if (abB > abA) { fmt_time(abB, fb, sizeof fb); snprintf(ab, sizeof ab, "A-B  %s \xe2\x80\x93 %s", fa, fb); }
+      else snprintf(ab, sizeof ab, "A-B  %s \xe2\x80\x93 ...", fa);
+      float aby = 46 + text_line_height(38) / 2 + 38 + ((P.sleepAt > 0 || P.sleepEndEp) ? 74 : 44);
+      txt_sh(ab, W - 64, aby, 19, 700, RGB(251, 191, 36), 1.0f, 0, ALIGN_RIGHT, 128); }
     gfx_offset_pop(); gfx_opacity_pop(); }
   /* bottom left: the title's art, S:E and its name, the info chips, year · genre · via addon (laid out from the bar up) */
   if (P.ttlA.v > 0.001f) { gfx_opacity_push(P.ttlA.v); gfx_offset_push(P.ttlX.v, P.ttlY.v);
@@ -3338,7 +4191,7 @@ static void draw_osd(void) {
   if (P.prA.v > 0.001f && pr->k) { float a = P.prA.v; gfx_opacity_push(a); gfx_offset_push(nudge_x(&P.nudge) * (P.mode == 3), P.prY.v); float pb = P.prB.v, rm = 72 + 40 * fminf(1, fmaxf(0, (440 - pb) / 336)); /* off the edges: further in alone, in line with the buttons when they show */ PG.prompt = a > 0.5f && P.prompt.k; PG.card = 0; PG.npr = 0; PG.nmk = 0;
     if (pr->k == 3 && (P.next.has || P.coll.has)) { int nxC = !P.next.has; const char *nxOv = nxC ? "" : P.next.ov, *nxSe = nxC ? P.coll.part : P.next.se, *nxTi = nxC ? P.coll.name : P.next.title, *nxTh = nxC ? P.coll.bg : P.next.thumb, *nxLab = nxC ? T("Next in the collection") : T("Next episode"), *nxKey = nxC ? T("Next film") : T("Next episode"); /* (a film in a collection: the next one) */ int cmp = !strcmp(store_get("nextCard", "large"), "compact"); /* Settings > Playback: a smaller card, without the episode's summary */
       const char *th = nxTh[0] ? nxTh : P.bg; NextCardSpec nc = { nxLab, nxKey, nxSe, nxTi, nxOv, th, cmp ? 1.f : 0.f, -1, 0 };
-      if (pr->autoN) { nc.autoK = fill_ease((now_() - pr->t0) / 10); nc.autoLeft = (int)(10 - (now_() - pr->t0) + 0.999); } /* (counting down to it: the bar under its picture, the seconds beside its name) */
+      if (pr->autoN) { double ad = pr->adur > 0 ? pr->adur : 10.0; nc.autoK = fill_ease((now_() - pr->t0) / ad); nc.autoLeft = (int)(ad - (now_() - pr->t0) + 0.999); } /* (counting down to it: the bar under its picture, the seconds beside its name) */
       float cx, cy, cw, ch; ui_next_card(W - rm, H - pb, 1, &nc, &cx, &cy, &cw, &ch); /* ui/prompts.c: the same drawing Settings shows small */
       PG.card = 1; PG.prX[0] = cx; PG.prY[0] = cy; PG.prW[0] = cw; PG.prH[0] = ch;
  }
@@ -3346,13 +4199,40 @@ static void draw_osd(void) {
     else { float x = W - rm; int focus = (P.mode == 3 || (P.mode == 0 && !pr->big)) && !MK.focus; for (int i = pr->nbtn - 1; i >= 0; i--) {
         const char *ic = !strcmp(pr->b[i].id, "next") ? "p_next" : !strcmp(pr->b[i].id, "skip") ? "p_skip" : NULL; if (pr->k == 3 && strcmp(pr->b[i].id, "credits")) ic = "p_next"; /* (the credits' main button: its icon, measured with it) */ float w = ui_pill_width(1, pr->b[i].lb, ic), h = ui_pill_height(1); x -= w; float y = H - pb - h; int f = focus && i == pr->idx;
         int cnt = (pr->k == 1 || pr->k == 2) && pr->autoN; /* skip intro / recap counting down: the accent fills it from the left behind the words, then it skips */
-        if (pr->k == 3) credits_pill(x, y, w, pr->b[i].lb, !strcmp(pr->b[i].id, "credits") ? NULL : "p_next", f, pr->autoN && !strcmp(pr->b[i].id, "next") ? fill_ease((now_() - pr->t0) / 10) : -1, i); /* (the phone's: the one focused solid white, the other glass) */
-        else ui_pill(x, y, w, 1, pr->b[i].lb, ic, f && !cnt, cnt ? fill_ease((now_() - pr->t0) / pr->adur) : -1, pr->autoN && !strcmp(pr->b[i].id, "next") ? fill_ease((now_() - pr->t0) / 10) : -1); /* ui/prompts.c: glass, lit in the accent when focused; counting down, the accent growing from its left end */
+        double ad3 = pr->adur > 0 ? pr->adur : 10.0;
+        if (pr->k == 3) credits_pill(x, y, w, pr->b[i].lb, !strcmp(pr->b[i].id, "credits") ? NULL : "p_next", f, pr->autoN && !strcmp(pr->b[i].id, "next") ? fill_ease((now_() - pr->t0) / ad3) : -1, i); /* (the phone's: the one focused solid white, the other glass) */
+        else ui_pill(x, y, w, 1, pr->b[i].lb, ic, f && !cnt, cnt ? fill_ease((now_() - pr->t0) / pr->adur) : -1, pr->autoN && !strcmp(pr->b[i].id, "next") ? fill_ease((now_() - pr->t0) / ad3) : -1); /* ui/prompts.c: glass, lit in the accent when focused; counting down, the accent growing from its left end */
         if (i < 5) { PG.prX[i] = x; PG.prY[i] = y; PG.prW[i] = w; PG.prH[i] = h; if (PG.npr < i + 1) PG.npr = i + 1; }
         x -= 16; } }
     if (pr->k == 3) { float top = PG.card ? PG.prY[0] : H - pb - ui_pill_height(1); marks_capsule(W - rm, top - 16); } /* the marks over the buttons (or the next-up card), right edges in line */
     gfx_offset_pop(); gfx_opacity_pop(); }
-  dly_draw(); pos_draw(); if (P.mode != 6) live_card_draw(); if (hub_player_mode()) hub_draw(); /* (the hub opened from Home is the page's: never drawn again over the picture) */ lglass_light(0);
+  /* #2 Post-Credit Scene Alert: warm lookup once live; show glowing gold Liquid Glass pill at credits / final 12% */
+  if (P.live && !P.isTrailer && P.id[0]) {
+    int stg = tmdb_stingers(P.type, P.id);
+    double d0 = dur(), t0 = video_time();
+    int nearEnd = (P.prompt.k == 3) || (d0 > 300.0 && t0 >= d0 * 0.88 && t0 < d0 - 1.0);
+    static Mo stgA; mo_to(&stgA, (stg > 0 && nearEnd) ? 1.0f : 0.0f, 0.32f, C_OUT, 0); mo_tick(&stgA, app_dt());
+    if (stg > 0 && stgA.v > 0.01f) {
+      const char *stLbl = stg == 3 ? T("Mid & Post-credits scenes") : stg == 2 ? T("Post-credits scene") : T("Mid-credits scene");
+      const char *stSub = T("Stay watching — extra scene ahead");
+      float sw = fmaxf(text_width(stLbl, 24, 800, 0), text_width(stSub, 19, 500, 0)) + 88.0f;
+      if (sw < 340.0f) sw = 340.0f;
+      float sh = 78.0f;
+      float rm2 = 72.0f + 40.0f * fminf(1.0f, fmaxf(0.0f, (440.0f - P.prB.v) / 336.0f));
+      float sy = (P.prA.v > 0.05f && pr->k == 3) ? ((PG.card ? PG.prY[0] : H - P.prB.v - ui_pill_height(1)) - 104.0f - sh) : (P.barA.v > 0.05f ? barTop - 26.0f - sh : H - 96.0f - sh);
+      float sx = W - rm2 - sw;
+      gfx_opacity_push(stgA.v);
+      gfx_shadow(sx, sy + 8, sw, sh, 22, 30, RGBA(245, 178, 42, 68));
+      lglass_shell(sx, sy, sw, sh, 22, RGBA(26, 20, 12, 224), 1.0f);
+      gfx_ring(sx, sy, sw, sh, 22, 1.8f, RGBA(251, 191, 36, 205));
+      gfx_circle(sx + 34, sy + sh * 0.5f, 16, RGBA(251, 191, 36, 48));
+      text_draw("\xe2\x98\x85", sx + 34, sy + sh * 0.5f - text_line_height(24) * 0.5f - 1, 24, 800, RGB(251, 191, 36), 0, 0, ALIGN_CENTER);
+      text_draw(stLbl, sx + 62, sy + 14, 24, 800, RGB(254, 240, 180), 0, sw - 78, ALIGN_LEFT);
+      text_draw(stSub, sx + 62, sy + 44, 19, 500, WHITE_A(210), 0, sw - 78, ALIGN_LEFT);
+      gfx_opacity_pop();
+    }
+  }
+  dly_draw(); pos_draw(); xray_draw(); if (P.mode != 6) live_card_draw(); if (hub_player_mode()) hub_draw(); /* (the hub opened from Home is the page's: never drawn again over the picture) */ lglass_light(0);
 }
 /* a credits button as the phone draws it: the one with the focus solid white with dark words, the other glass; the
    countdown's accent fills it from its left; OK presses it a little */
@@ -3401,11 +4281,11 @@ static float item_w(TItem *it, int ak) {
   if (it->k == 0) return it->ww = 20 + text_width(it->lb, 24, 400, 0) + (it->spin ? 34 : 0);
   if (it->k == 2) return 336; if (it->k == 3) return 400;
   float tw = text_width(it->lb, 27, 700, 0), sw = it->sub[0] ? text_width(it->sub, 23, 600, 0) : 0; /* (a chip's two lines: the wider one) */
-  float w = 20 + (it->tool ? 0 : 36) + (tw > sw ? tw : sw) + (it->vl[0] ? 16 + text_width(it->vl, 22, it->vwt ? it->vwt : 700, 0) : 0) + (it->tag[0] ? 14 + 20 + text_width(it->tag, 19, 700, 0.6f) : 0) + (it->sw ? 14 + 22 : 0) + 28; (void)ak;
+  float w = 20 + (it->tool ? 0 : 38) + (tw > sw ? tw : sw) + (it->vl[0] ? 34 + text_width(it->vl, 22, it->vwt ? it->vwt : 700, 0) : 0) + (it->tag[0] ? 14 + 22 + text_width(it->tag, 19, 700, 0.6f) : 0) + (it->sw ? 14 + 22 : 0) + 28; (void)ak;
   return it->ww = w < 240 ? 240 : w;
 }
 /* the "Playing" tag, upper-cased and measured once per language */
-static const char *playing_tag(float *nw) { static char now[32]; static float w; static unsigned lg; if (lg != i18n_gen()) { lg = i18n_gen(); snprintf(now, sizeof now, "%s", T("Playing")); text_upper(now, sizeof now); w = 26 + text_width(now, 20, 800, 1); } *nw = w; return now; }
+static const char *playing_tag(float *nw) { static char now[32]; static float w; static unsigned lg; if (lg != i18n_gen()) { lg = i18n_gen(); snprintf(now, sizeof now, "%s", T("Playing")); text_upper(now, sizeof now); w = 26 + text_width(now, 20, 800, 1); } if (nw) *nw = w; return now; }
 static float item_h(TItem *it) {
   if (it->k == 0) return 36 + text_line_height(24);
   if (it->k == 3) return 196;
@@ -3415,7 +4295,7 @@ static float item_h(TItem *it) {
 static void draw_card(TItem *it, float x, float y, float w, float h, int f) {
   int on = it->on; uint32_t base = f ? ((it->k == 2 || (it->k == 3 && on) || it->k == 4) ? WHITE_A(18) : 0) : WHITE_A(11); /* rows: .045; focused: the plate shows through (.07 on some kinds) */
   if (it->k == 0) { float tx = x + 10; if (it->spin) { float cx = x + 10 + 11, cy = y + 18 + 13; gfx_ring(cx - 11, cy - 11, 22, 22, 11, 3, WHITE_A(51)); float ph = clock_ph(0.9) * 6.2832f; for (int i = 0; i <= 8; i++) { float an = ph - 2.356f + 1.5708f * i / 8; gfx_circle(cx + cosf(an) * 9.5f, cy + sinf(an) * 9.5f, 1.5f, ACC2); } tx += 34; } text_draw(it->lb, tx, y + 18, 24, 400, WHITE_A(184), 0, 0, ALIGN_LEFT); return; }
-  if (base) gfx_rrect(x, y, w, h, 20, base); if (it->k == 3 && on && !f) gfx_ring(x, y, w, h, 20, 2, acc_a(0.7f));
+  if (base && (it->k == 2 || it->k == 3)) gfx_rrect(x, y, w, h, 20, base); if (it->k == 3 && on && !f) gfx_ring(x, y, w, h, 20, 2, acc_a(0.7f));
   if (it->k == 2 && it->hid && (spoil_blurable(it->th) || spoil_blurable(P.bg))) { float th = 189; gfx_clip_push(x, y, w, th); spoil_picture(spoil_blurable(it->th) ? it->th : P.bg, x, y, w, th + 20, 20); /* (no still of its own: the show's backdrop blurred) */ gfx_clip_pop(); spoil_mark(x + w / 2, y + th / 2, 54, 0, 0); /* not watched yet: its still soft and dark, its words kept back when asked */
     float ty = y + th + 14; text_draw(it->lb, x + 18, ty + (30 - text_line_height(24)) / 2, 24, 700, WHITE_A(255), 0, w - 36, ALIGN_LEFT); ty += 30; if (it->sub[0]) { text_draw(it->sub, x + 18, ty + 4, 22, 600, WHITE_A(184), 0, w - 36, ALIGN_LEFT); ty += 4 + text_line_height(22); }
     if (it->ov[0] && spoil_mode() < 2) text_draw_wrapped(it->ov, x + 18, ty + 8 + (30 - text_line_height(22)) / 2, w - 36, 2, 22, 400, WHITE_A(191), 0, ALIGN_LEFT, 30); return; }
@@ -3431,15 +4311,48 @@ static void draw_card(TItem *it, float x, float y, float w, float h, int f) {
     if (it->ov[0]) text_draw_wrapped(it->ov, x + 18, ty + 8 + (30 - text_line_height(22)) / 2, w - 36, 2, 22, 400, WHITE_A(191), 0, ALIGN_LEFT, 30); return; }
   if (it->k == 3) { gfx_clip_push(x, y, w, h); int n = text_draw_wrapped(it->lb, x + 22, y + 20, w - 44, 2, 24, 700, WHITE_A(255), 0, ALIGN_LEFT, 24 * 1.25f); if (it->ov[0]) text_draw_wrapped(it->ov, x + 22, y + 20 + n * 24 * 1.25f + 8, w - 44, 3, 22, 400, WHITE_A(191), 0, ALIGN_LEFT, 30);
     if (on) { float nw; const char *now = playing_tag(&nw); gfx_rrect(x + w - 16 - nw, y + h - 14 - 8 - text_line_height(20), nw, 8 + text_line_height(20), 11, ACC); text_draw(now, x + w - 16 - nw + 13, y + h - 14 - 4 - text_line_height(20), 20, 800, ACC_FG, 1, 0, ALIGN_LEFT); } gfx_clip_pop(); return; }
-  /* a chip (audio): tick, name, its language, value */
-  float tx = x + 20; if (!it->tool) { if (on) icon_draw("check", tx + 1, y + h / 2 - 11, 22, col_alpha(ACC2, TM.rowChk.v)); tx += 24 + 12; }
-  float right = x + w - 26; if (it->vl[0]) { if (it->vw <= 0) it->vw = text_width(it->vl, 22, it->vwt ? it->vwt : 700, 0); float vw = it->vw; text_draw(it->vl, right, y + h / 2 - text_line_height(22) / 2.0f, 22, it->vwt ? it->vwt : 700, ACC3, 0, 0, ALIGN_RIGHT); right -= vw + 16; }
-  if (it->tag[0]) { float tw = text_width(it->tag, 19, 700, 0.6f), pw = tw + 20, ph = 30, px = right - pw, py = y + h / 2 - ph / 2; /* the format's tag: a small outlined pill at the row's end */
-    gfx_ring(px, py, pw, ph, ph / 2, 1.5f, on ? col_alpha(ACC2, 0.85f) : WHITE_A(95)); text_draw(it->tag, px + pw / 2, y + h / 2 - text_line_height(19) / 2.0f, 19, 700, on ? ACC2 : WHITE_A(200), 0.6f, 0, ALIGN_CENTER); right -= pw + 14; }
+  /* a chip (audio): liquid-glass track card with circular accent check badge, codec pill & clean hierarchy */
+  if (!f) {
+    gfx_rrect(x, y, w, h, 20, on ? col_alpha(ACC, 0.22f) : WHITE_A(13));
+    if (on) gfx_rrect_v(x, y, w, h, 20, WHITE_A(18), WHITE_A(0));
+    gfx_ring(x, y, w, h, 20, on ? 1.5f : 1, on ? col_alpha(ACC2, 0.72f) : WHITE_A(26));
+  } else if (on) {
+    gfx_rrect(x, y, w, h, 20, col_alpha(ACC, 0.22f));
+    gfx_ring(x, y, w, h, 20, 1.5f, col_alpha(ACC2, 0.85f));
+  }
+  float tx = x + 20;
+  if (!it->tool) {
+    float cx = tx + 13, cy = y + h / 2;
+    if (on) {
+      float ca = TM.rowChk.v;
+      gfx_circle(cx, cy, 13, col_alpha(ACC, ca));
+      gfx_ring(cx - 13, cy - 13, 26, 26, 13, 1, col_alpha(WHITE_A(80), ca));
+      icon_draw("check", cx - 9, cy - 9, 18, col_alpha(ACC_FG, ca));
+    } else {
+      gfx_ring(cx - 11, cy - 11, 22, 22, 11, 1.5f, WHITE_A(f ? 90 : 48));
+    }
+    tx += 26 + 12;
+  }
+  float right = x + w - 24;
+  if (it->vl[0]) {
+    if (it->vw <= 0) it->vw = text_width(it->vl, 22, it->vwt ? it->vwt : 700, 0);
+    float vw = it->vw, pw = vw + 22, ph = 32, px = right - pw, py = y + h / 2 - ph / 2;
+    gfx_rrect(px, py, pw, ph, ph / 2, on ? col_alpha(ACC, 0.28f) : WHITE_A(16));
+    gfx_ring(px, py, pw, ph, ph / 2, 1, on ? col_alpha(ACC2, 0.55f) : WHITE_A(34));
+    text_draw(it->vl, px + pw / 2, y + h / 2 - text_line_height(22) / 2.0f, 22, it->vwt ? it->vwt : 700, ACC3, 0, 0, ALIGN_CENTER);
+    right -= pw + 12;
+  }
+  if (it->tag[0]) {
+    float tw = text_width(it->tag, 19, 700, 0.6f), pw = tw + 22, ph = 30, px = right - pw, py = y + h / 2 - ph / 2;
+    gfx_rrect(px, py, pw, ph, ph / 2, on ? col_alpha(ACC, 0.28f) : WHITE_A(14));
+    gfx_ring(px, py, pw, ph, ph / 2, 1.2f, on ? col_alpha(ACC2, 0.85f) : WHITE_A(75));
+    text_draw(it->tag, px + pw / 2, y + h / 2 - text_line_height(19) / 2.0f, 19, 700, on ? ACC2 : WHITE_A(215), 0.6f, 0, ALIGN_CENTER);
+    right -= pw + 12;
+  }
   if (it->sw) { gfx_circle(right - 11, y + h / 2, 11, it->sw); gfx_ring(right - 22, y + h / 2 - 11, 22, 22, 11, 2, BLACK_A(77)); right -= 22 + 14; }
   float L1 = text_line_height(27), L2 = text_line_height(23);
-  if (it->sub[0]) { float ty = y + (h - L1 - 2 - L2) / 2; text_draw(it->lb, tx, ty, 27, 700, WHITE_A(255), 0, right - tx - 4, ALIGN_LEFT); text_draw(it->sub, tx, ty + L1 + 2, 23, 600, WHITE_A(173), 0, right - tx - 4, ALIGN_LEFT); }
-  else text_draw(it->lb, tx, y + h / 2 - L1 / 2, 27, 700, WHITE_A(255), 0, right - tx - 4, ALIGN_LEFT);
+  if (it->sub[0]) { float ty = y + (h - L1 - 2 - L2) / 2; text_draw(it->lb, tx, ty, 27, on || f ? 800 : 700, WHITE_A(255), 0, right - tx - 4, ALIGN_LEFT); text_draw(it->sub, tx, ty + L1 + 2, 23, 600, WHITE_A(on || f ? 205 : 165), 0, right - tx - 4, ALIGN_LEFT); }
+  else text_draw(it->lb, tx, y + h / 2 - L1 / 2, 27, on || f ? 800 : 700, WHITE_A(255), 0, right - tx - 4, ALIGN_LEFT);
 }
 /* the sources: an addon's header (its name, how many, or the spinner while it is asked; plus / minus folds it), its rows
    as tall as their words need (up to 3 lines of name, 8 of words, then an ellipsis), the lit plate gliding under the
@@ -3529,7 +4442,7 @@ static void draw_tray(void) {
   float hdH = 0, hdW = 0, tabW[40], tabsW = 0;
   static TMemo tabM[40], ttlM;
   if (P.tray.ntabs) { for (int i = 0; i < P.tray.ntabs; i++) { tabW[i] = TAB_PAD + tm_width(&tabM[i], P.tray.tabs[i], TAB_FS, 700, 0); tabsW += tabW[i] + TAB_GAP; } hdW = tabsW; hdH = 28 + text_line_height(TAB_FS) + 22; if (ak == 5 || ak == 2) { hdH += L24 + 14; hdW = fmaxf(hdW, tm_width(&ttlM, P.tray.title, 24, 800, 0)); } }
-  else if (P.tray.title[0]) { hdH = L30 + 18; hdW = tm_width(&ttlM, P.tray.title, 30, 800, 0); }
+  else if (P.tray.title[0]) { hdH = L30 + 18; hdW = tm_width(&ttlM, P.tray.title, 30, 800, 0) + (ak == 3 ? 52 : 0); }
   float xs[MAXROW], ws[MAXROW], hs[MAXROW], rowH = 0, rowW = 0;
   if (ak != 4 && ak != 2 && ak != 5) for (int i = 0; i < P.tray.n; i++) { ws[i] = item_w(&P.tray.row[i], ak); hs[i] = item_h(&P.tray.row[i]); xs[i] = rowW; rowW += ws[i] + (P.tray.row[i].k == 0 ? 0 : 18); /* notes have no margin */ if (hs[i] > rowH) rowH = hs[i]; }
   int srcs = ak == 2 || ak == 5;
@@ -3544,21 +4457,28 @@ static void draw_tray(void) {
   x = SB_W - 72 - W; y = SB_H - 178 - H;
   PG.tray = P.tray.kind > 0 && P.tray.openA.v > 0.5f; PG.x = x; PG.y = y; PG.w = W; PG.h = H;
   float sc = P.tray.open.v; gfx_opacity_push(P.tray.openA.v); gfx_scale_push(sc, sc, P.tray.ox, P.tray.oy);
-  gfx_rrect(x, y, W, H, 28, RGBA(18, 16, 28, 204)); gfx_rrect_v(x, y, W, H, 28, WHITE_A(20), WHITE_A(5)); gfx_ring(x, y, W, H, 28, 1, WHITE_A(31));
+  if (ak == 3 || ak == 4) {
+    gfx_shadow(x, y + 12, W, H, 28, 38, BLACK_A(135));
+    lglass_shell(x, y, W, H, 28, RGBA(15, 13, 24, 218), 1);
+    gfx_rrect_v(x, y, W, H, 28, WHITE_A(16), WHITE_A(3));
+    gfx_ring(x, y, W, H, 28, 1.5f, WHITE_A(42));
+  } else {
+    gfx_rrect(x, y, W, H, 28, RGBA(18, 16, 28, 204)); gfx_rrect_v(x, y, W, H, 28, WHITE_A(20), WHITE_A(5)); gfx_ring(x, y, W, H, 28, 1, WHITE_A(31));
+  }
   gfx_offset_push(nudge_x(&P.nudge) * (P.mode == 2), nudge_y(&P.nudge) * (P.mode == 2));
   float ix = x + 1, cy = y + 1 + 22;
   if (P.tray.ntabs) { if (ak == 5 || ak == 2) { text_draw(P.tray.title, ix + 30, cy, 24, 800, WHITE_A(209), 0, W - 62, ALIGN_LEFT); cy += L24 + 14; }
     float vw = W - 2 - 60, xt[40], tx = 0; for (int i = 0; i < P.tray.ntabs; i++) { xt[i] = tx; tx += tabW[i] + TAB_GAP; }
     float want = 0; if (P.tray.tab < P.tray.ntabs) { want = xt[P.tray.tab] + tabW[P.tray.tab] / 2 - vw / 2; if (want > tabsW - TAB_GAP - vw) want = tabsW - TAB_GAP - vw; if (want < 0) want = 0; } mo_to(&P.tray.tabsX, want, .25f, C_EASE, 0); /* the chosen tab stays in view */
     float bh = 28 + text_line_height(TAB_FS); gfx_clip_push(ix + 30, cy - 4, vw, bh + 8);
-    for (int i = 0; i < P.tray.ntabs; i++) { float bx = ix + 30 + xt[i] - P.tray.tabsX.v; gfx_rrect(bx, cy, tabW[i], bh, bh / 2, WHITE_A(16)); gfx_ring(bx, cy, tabW[i], bh, bh / 2, 1.5f, WHITE_A(46)); } /* every tab its own pill: plainly something to choose */
+    for (int i = 0; i < P.tray.ntabs; i++) { float bx = ix + 30 + xt[i] - P.tray.tabsX.v; gfx_rrect(bx, cy, tabW[i], bh, bh / 2, WHITE_A(ak == 4 ? 12 : 16)); gfx_ring(bx, cy, tabW[i], bh, bh / 2, ak == 4 ? 1.2f : 1.5f, WHITE_A(ak == 4 ? 30 : 46)); } /* every tab its own pill: plainly something to choose */
     /* one pill under the chosen tab, gliding from tab to tab; lit with the accent while the tabs have the focus */
     if (P.tray.tab < P.tray.ntabs) { int tf = P.tray.zone == 1 && !P.tray.onBtn && P.tray.kind > 0;
       if (!TM.tabSeen) { mo_set(&TM.tabX, xt[P.tray.tab]); mo_set(&TM.tabW, tabW[P.tray.tab]); mo_set(&TM.tabF, tf); TM.tabSeen = 1; }
       else { mo_to(&TM.tabX, xt[P.tray.tab], GLIDE_DUR, C_GLIDE, 0); mo_to(&TM.tabW, tabW[P.tray.tab], GLIDE_DUR, C_GLIDE, 0); mo_to(&TM.tabF, tf, .2f, C_EASE, 0); }
       float px = ix + 30 + TM.tabX.v - P.tray.tabsX.v, pw = TM.tabW.v, k = TM.tabF.v;
-      if (k < 0.999f) { gfx_rrect(px, cy, pw, bh, bh / 2, WHITE_A((int)(56 * (1 - k)))); gfx_ring(px, cy, pw, bh, bh / 2, 2, WHITE_A((int)(150 * (1 - k)))); }
-      if (k > 0.001f) { gfx_opacity_push(k); gfx_rrect(px, cy, pw, bh, bh / 2, ACC); gfx_rrect_h(px, cy, pw, bh, bh / 2, WHITE_A(0), WHITE_A(56));  gfx_opacity_pop(); } }
+      if (k < 0.999f) { gfx_rrect(px, cy, pw, bh, bh / 2, WHITE_A((int)(56 * (1 - k)))); gfx_rrect_v(px, cy, pw, bh, bh / 2, WHITE_A((int)(22 * (1 - k))), WHITE_A(0)); gfx_ring(px, cy, pw, bh, bh / 2, 1.8f, WHITE_A((int)(140 * (1 - k)))); }
+      if (k > 0.001f) { gfx_opacity_push(k); gfx_rrect(px, cy, pw, bh, bh / 2, ACC); gfx_rrect_v(px, cy, pw, bh, bh / 2, WHITE_A(48), WHITE_A(0)); gfx_ring(px, cy, pw, bh, bh / 2, 1.5f, WHITE_A(90)); gfx_opacity_pop(); } }
     float pc = ix + 30 + TM.tabX.v - P.tray.tabsX.v + TM.tabW.v / 2;
     for (int i = 0; i < P.tray.ntabs; i++) { float bx = ix + 30 + xt[i] - P.tray.tabsX.v;
       PG.tabX[i] = bx; PG.tabW[i] = tabW[i]; PG.tabY = cy; PG.tabH = bh; PG.ntab = i + 1;
@@ -3566,26 +4486,62 @@ static void draw_tray(void) {
       text_draw(P.tray.tabs[i], bx + tabW[i] / 2, cy + 14, TAB_FS, 700, col_mix(WHITE_A(224), col_mix(WHITE_A(255), ACC_FG, TM.tabF.v), u), 0, 0, ALIGN_CENTER); }
     gfx_clip_pop();
     /* more pills to one side: that edge fades, as the list's do */
-    if (P.tray.tabsX.v > 2) gfx_rrect_h(ix + 30, cy - 4, 48, bh + 8, 0, RGBA(18, 16, 28, 200), RGBA(18, 16, 28, 0));
-    if (tabsW - TAB_GAP - P.tray.tabsX.v > vw + 2) gfx_rrect_h(ix + 30 + vw - 48, cy - 4, 48, bh + 8, 0, RGBA(18, 16, 28, 0), RGBA(18, 16, 28, 200));
+    if (P.tray.tabsX.v > 2) gfx_rrect_h(ix + 30, cy - 4, 48, bh + 8, 0, RGBA(15, 13, 24, 218), RGBA(15, 13, 24, 0));
+    if (tabsW - TAB_GAP - P.tray.tabsX.v > vw + 2) gfx_rrect_h(ix + 30 + vw - 48, cy - 4, 48, bh + 8, 0, RGBA(15, 13, 24, 0), RGBA(15, 13, 24, 218));
+    if (ak == 4) gfx_rect(ix + 30, cy + bh + 11, W - 62, 1, WHITE_A(18));
     cy += bh + 22; }
-  else if (P.tray.title[0]) { text_draw(P.tray.title, ix + 30, cy, 30, 800, WHITE_A(255), 0, W - 62, ALIGN_LEFT); cy += L30 + 18; }
+  else if (P.tray.title[0]) {
+    if (ak == 3) {
+      float icx = ix + 30 + 20, icy = cy + L30 / 2;
+      gfx_circle(icx, icy, 20, col_alpha(ACC, 0.24f));
+      gfx_ring(icx - 20, icy - 20, 40, 40, 20, 1.2f, col_alpha(ACC2, 0.55f));
+      icon_draw("p_spk", icx - 11, icy - 11, 22, ACC2);
+      text_draw(P.tray.title, ix + 30 + 52, cy, 30, 800, WHITE_A(255), -0.2f, W - 114, ALIGN_LEFT);
+      gfx_rect(ix + 30, cy + L30 + 9, W - 62, 1, WHITE_A(18));
+    } else {
+      text_draw(P.tray.title, ix + 30, cy, 30, 800, WHITE_A(255), 0, W - 62, ALIGN_LEFT);
+    }
+    cy += L30 + 18;
+  }
   float lstTop = cy;
   /* changing tabs: what was shown slides out the other way and fades, the new one comes in from the side of the move */
   float swa = TM.swA.v, swx = TM.swPend ? -TM.swDir * 28 * (1 - swa) : TM.swDir * 28 * (1 - swa); int sw = swa < 0.999f;
   if (sw) { gfx_opacity_push(swa); gfx_offset_push(swx, 0); }
-  if (ak == 4) { /* subtitles: columns side by side (the page's last one runs a little past the tray's edge) */
+  if (ak == 4) { /* subtitles: structured liquid-glass columns side by side */
     gfx_clip_push(ix, lstTop, W - 2, listH + 16);
+    /* recessed glass card behind every column */
+    for (int c = 0; c < P.tray.ncols; c++) {
+      float cx0 = ix + 22 + 5 + c * CP, ct0 = lstTop + 8;
+      gfx_rrect(cx0, ct0, CP - 10, colH, 22, WHITE_A(8));
+      gfx_ring(cx0, ct0, CP - 10, colH, 22, 1, WHITE_A(18));
+    }
     /* the focused column's backdrop glides from column to column */
     { int on = P.tray.zone == 2 && P.tray.c < P.tray.ncols; float tx = ix + 22 + 5 + P.tray.c * CP;
       if (on && (!TM.colBSeen || TM.colBA.v <= 0.001f)) { mo_set(&TM.colBX, tx); TM.colBSeen = 1; } else if (on) mo_to(&TM.colBX, tx, GLIDE_DUR, C_GLIDE, 0);
       mo_to(&TM.colBA, on, .2f, C_EASE, 0);
-      if (TM.colBA.v > 0.001f) gfx_rrect(TM.colBX.v, lstTop + 8, CP - 10, colH, 22, WHITE_A((int)(10 * TM.colBA.v + .5f))); }
+      if (TM.colBA.v > 0.001f) {
+        gfx_rrect(TM.colBX.v, lstTop + 8, CP - 10, colH, 22, WHITE_A((int)(11 * TM.colBA.v + .5f)));
+        gfx_rrect_v(TM.colBX.v, lstTop + 8, CP - 10, colH, 22, WHITE_A((int)(10 * TM.colBA.v + .5f)), WHITE_A(0));
+        gfx_ring(TM.colBX.v, lstTop + 8, CP - 10, colH, 22, 1.5f, col_alpha(ACC2, 0.36f * TM.colBA.v));
+      } }
     for (int c = 0; c < P.tray.ncols; c++) { TCol *col = &P.tray.cols[c]; int cur = c == P.tray.c && P.tray.zone == 2; float colX = ix + 22 + 5 + c * CP, colTop = lstTop + 8;
       float near = 1 - fabsf(TM.colBX.v - colX) / CP; if (near < 0) near = 0; near *= TM.colBA.v;
-      static UMemo colU[4][2]; const char *h2 = um_upper(&colU[c][0], col->title); text_draw(h2, colX + 18, colTop + 12, 21, 800, col_mix(WHITE_A(184), ACC2, near), 1.8f, CP - 46, ALIGN_LEFT);
-      if (col->vl[0]) { const char *v2 = um_upper(&colU[c][1], col->vl); float va = TM.vkC == c && !strcmp(TM.vkU, "dly") ? TM.vkA.v : 1; text_draw(v2, colX + CP - 28, colTop + 12 + 6 * (1 - va), 21, 800, WHITE_A((int)(255 * va)), 0.5f, 0, ALIGN_RIGHT); }
-      float clTop = colTop + 6 + 6 + L18 + 14, cinX = colX + 10 + 4, cinY = clTop + 2; int cn = col->n < 300 ? col->n : 300; float iy = 0, ys[300], hh[300];
+      static UMemo colU[4][2]; const char *h2 = um_upper(&colU[c][0], col->title);
+      float vlRoom = 0;
+      if (col->vl[0]) {
+        const char *v2 = um_upper(&colU[c][1], col->vl);
+        float va = TM.vkC == c && !strcmp(TM.vkU, "dly") ? TM.vkA.v : 1;
+        float vw = text_width(v2, 18, 800, 0.5f) + 20, vh = 28;
+        float vx = colX + CP - 26 - vw, vy = colTop + 10 + 4 * (1 - va);
+        gfx_rrect(vx, vy, vw, vh, vh / 2, col_alpha(ACC, 0.28f * va));
+        gfx_ring(vx, vy, vw, vh, vh / 2, 1, col_alpha(ACC2, 0.65f * va));
+        text_draw(v2, vx + vw / 2, vy + vh / 2 - text_line_height(18) / 2.0f, 18, 800, col_alpha(ACC3, va), 0.5f, 0, ALIGN_CENTER);
+        vlRoom = vw + 12;
+      }
+      text_draw(h2, colX + 18, colTop + 12, 20, 800, col_mix(WHITE_A(170), ACC2, near), 1.8f, CP - 46 - vlRoom, ALIGN_LEFT);
+      float clTop = colTop + 6 + 6 + L18 + 14, cinX = colX + 10 + 4, cinY = clTop + 2;
+      gfx_rect(colX + 16, clTop - 6, CP - 42, 1, col_mix(WHITE_A(16), col_alpha(ACC2, 0.35f), near));
+      int cn = col->n < 300 ? col->n : 300; float iy = 0, ys[300], hh[300];
       for (int i = 0; i < cn; i++) { ys[i] = iy; hh[i] = col_item_h(&col->items[i]); iy += hh[i] + (col->items[i].k == 0 ? 0 : 10); }
       int fi = P.tray.r[c]; if (fi >= cn) fi = -1; float want = 0; if (fi >= 0 && iy > colLH - 4) { want = ys[fi] - colLH / 2 + hh[fi] / 2; if (want > iy - (colLH - 4)) want = iy - (colLH - 4); if (want < 0) want = 0; } mo_to(&P.tray.colY[c], -want, .25f, C_EASE, 0);
       PG.colX[c] = cinX + 6; PG.colW = CPW; PG.colTop = clTop; PG.colBot = clTop + colLH; PG.nit[c] = cn; for (int i = 0; i < cn; i++) { PG.itY[c][i] = cinY + P.tray.colY[c].v + ys[i]; PG.itH[c][i] = hh[i]; }
@@ -3594,31 +4550,73 @@ static void draw_tray(void) {
       /* the column's plate glides to its focused item; moving across columns it fades out here and in there */
       int pon = cur && fi >= 0 && !P.tray.onBtn && col->items[fi].k != 0;
       if (pon) { if (P.tray.plA[c].v <= 0.001f && !P.tray.plA[c].on) mo_set(&P.tray.plY[c], ys[fi]); else mo_to(&P.tray.plY[c], ys[fi], .24f, C_OUT, 0); mo_to(&P.tray.plA[c], 1, .2f, C_EASE, 0); } else mo_to(&P.tray.plA[c], 0, .2f, C_EASE, 0);
-      if (P.tray.plA[c].v > 0.001f && fi >= 0) { float ph = hh[fi]; gfx_opacity_push(P.tray.plA[c].v); gfx_rrect(6, P.tray.plY[c].v, CPW, ph, 20, WHITE_A(41)); gfx_clip_push(6, P.tray.plY[c].v, 4, ph); gfx_rrect(6, P.tray.plY[c].v, CPW, ph, 20, ACC2); gfx_clip_pop(); gfx_opacity_pop(); }
+      if (P.tray.plA[c].v > 0.001f && fi >= 0) {
+        float ph = hh[fi], py = P.tray.plY[c].v;
+        gfx_opacity_push(P.tray.plA[c].v);
+        gfx_rrect(6, py, CPW, ph, 18, WHITE_A(38));
+        gfx_rrect_v(6, py, CPW, ph, 18, WHITE_A(22), WHITE_A(0));
+        gfx_ring(6, py, CPW, ph, 18, 1.5f, WHITE_A(82));
+        gfx_rrect(6 + 2, py + 10, 4, ph - 20, 2, ACC2);
+        gfx_opacity_pop();
+      }
       for (int i = 0; i < cn; i++) { if (ys[i] + P.tray.colY[c].v > colLH || ys[i] + hh[i] + P.tray.colY[c].v < 0) continue; /* only what shows */ TItem *it = &col->items[i]; int f = cur && i == fi && !P.tray.onBtn; float h = hh[i], yy = ys[i];
         if (it->k == 0) { text_draw_wrapped(it->lb, 14, yy + 12, CPW - 8, 4, 23, 400, WHITE_A(184), 0, ALIGN_LEFT, 28); continue; } /* (a note: on up to four lines) */
-        if (it->k == 1) { ph_box(6, yy, CPW, 58, 20); continue; } /* still being found: the waiting look */
+        if (it->k == 1) { ph_box(6, yy, CPW, 58, 18); continue; } /* still being found: the waiting look */
         if (it->grey) gfx_opacity_push(0.38f); /* (what these subtitles can't take) */
-        if (!f) gfx_rrect(6, yy, CPW, h, 20, WHITE_A(18));
-        float tx = 6 + (it->tool ? 18 : 14); if (!it->tool) { if (it->spin) { float cx = tx + 12, cy = yy + h / 2; gfx_ring(cx - 11, cy - 11, 22, 22, 11, 3, WHITE_A(51)); float ph = clock_ph(0.9) * 6.2832f; for (int q = 0; q <= 8; q++) { float an = ph - 2.356f + 1.5708f * q / 8; gfx_circle(cx + cosf(an) * 9.5f, cy + sinf(an) * 9.5f, 1.5f, ACC2); } } /* chosen, its lines still loading: the notes' spinner in place of the tick */
-          else if (item_on(it)) icon_draw("check", tx + 1, yy + h / 2 - 11, 22, col_alpha(ACC2, i == TM.onIdx[c] ? TM.chkA[c].v : 1)); tx += 24 + 12; }
+        int on = !it->tool && item_on(it);
+        if (!f) {
+          gfx_rrect(6, yy, CPW, h, 18, on ? col_alpha(ACC, 0.22f) : WHITE_A(12));
+          if (on) gfx_rrect_v(6, yy, CPW, h, 18, WHITE_A(14), WHITE_A(0));
+          gfx_ring(6, yy, CPW, h, 18, on ? 1.5f : 1, on ? col_alpha(ACC2, 0.62f) : WHITE_A(22));
+        } else if (on) {
+          gfx_rrect(6, yy, CPW, h, 18, col_alpha(ACC, 0.20f));
+        }
+        float tx = 6 + (it->tool ? 18 : 14);
+        if (!it->tool) {
+          float cx = tx + 12, cy = yy + h / 2;
+          if (it->spin) { gfx_ring(cx - 11, cy - 11, 22, 22, 11, 3, WHITE_A(51)); float ph = clock_ph(0.9) * 6.2832f; for (int q = 0; q <= 8; q++) { float an = ph - 2.356f + 1.5708f * q / 8; gfx_circle(cx + cosf(an) * 9.5f, cy + sinf(an) * 9.5f, 1.5f, ACC2); } } /* chosen, its lines still loading: the notes' spinner in place of the tick */
+          else if (on) {
+            float ca = i == TM.onIdx[c] ? TM.chkA[c].v : 1;
+            gfx_circle(cx, cy, 12, col_alpha(ACC, ca));
+            gfx_ring(cx - 12, cy - 12, 24, 24, 12, 1, col_alpha(WHITE_A(80), ca));
+            icon_draw("check", cx - 8.5f, cy - 8.5f, 17, col_alpha(ACC_FG, ca));
+          } else {
+            gfx_ring(cx - 10, cy - 10, 20, 20, 10, 1.4f, WHITE_A(f ? 85 : 42));
+          }
+          tx += 24 + 12;
+        }
         /* a value that cycles: its dots under it, the lit one gliding along; a value just changed fades up */
         int dk = !it->tool ? 0 : !strcmp(it->u, "size") ? 1 : !strcmp(it->u, "color") ? 2 : !strcmp(it->u, "bg") ? 3 : 0; float va = TM.vkC == c && it->tool && !strcmp(TM.vkU, it->u) ? TM.vkA.v : 1, vy0 = dk ? -5 : 0;
         float right = 6 + CPW - 18; if (dk == 2 || dk == 3) { swatch_draw(dk - 2, dk == 2 ? (color_idx() < 0 ? 0 : color_idx()) : bg_idx(), right - 13, yy + h / 2, 13); right -= 26 + 10; }
-        if (it->vl[0]) { if (it->vw <= 0) it->vw = text_width(it->vl, 22, it->vwt ? it->vwt : 700, 0); float vw = it->vw; text_draw(it->vl, right, yy + h / 2 - text_line_height(22) / 2.0f + vy0 + 6 * (1 - va), 22, it->vwt ? it->vwt : 700, col_alpha(ACC3, va), 0, 0, ALIGN_RIGHT);
-          if (dk == 1) cycle_dots(dk, SUB_NSIZES, size_idx(), right, yy + h / 2 + 14, 9, 2.5f, WHITE_A(64), ACC3, 1);
-          right -= vw + 10; }
-        if (it->tag[0]) { float tw = text_width(it->tag, 19, 700, 0.6f), pw = tw + 20, ph = 30, px = right - pw, py = yy + h / 2 - ph / 2; int lit = item_on(it); /* the format's tag: a small outlined pill at the row's end */
-          gfx_ring(px, py, pw, ph, ph / 2, 1.5f, lit ? col_alpha(ACC2, 0.9f) : WHITE_A(95)); text_draw(it->tag, px + pw / 2, yy + h / 2 - text_line_height(19) / 2.0f, 19, 700, lit ? ACC2 : WHITE_A(200), 0.6f, 0, ALIGN_CENTER); right -= pw + 10; }
+        if (it->vl[0]) { if (it->vw <= 0) it->vw = text_width(it->vl, 22, it->vwt ? it->vwt : 700, 0); float vw = it->vw;
+          if (!dk) {
+            float pw = vw + 18, ph = 30, px = right - pw, py = yy + h / 2 - ph / 2;
+            gfx_rrect(px, py, pw, ph, ph / 2, on ? col_alpha(ACC, 0.28f) : WHITE_A(16));
+            gfx_ring(px, py, pw, ph, ph / 2, 1, on ? col_alpha(ACC2, 0.55f) : WHITE_A(30));
+            text_draw(it->vl, px + pw / 2, yy + h / 2 - text_line_height(22) / 2.0f + 6 * (1 - va), 22, it->vwt ? it->vwt : 700, col_alpha(ACC3, va), 0, 0, ALIGN_CENTER);
+            right -= pw + 10;
+          } else {
+            text_draw(it->vl, right, yy + h / 2 - text_line_height(22) / 2.0f + vy0 + 6 * (1 - va), 22, it->vwt ? it->vwt : 700, col_alpha(ACC3, va), 0, 0, ALIGN_RIGHT);
+            if (dk == 1) cycle_dots(dk, SUB_NSIZES, size_idx(), right, yy + h / 2 + 14, 9, 2.5f, WHITE_A(64), ACC3, 1);
+            right -= vw + 10;
+          } }
+        if (it->tag[0]) { float tw = text_width(it->tag, 19, 700, 0.6f), pw = tw + 20, ph = 28, px = right - pw, py = yy + h / 2 - ph / 2; int lit = on; /* the format's tag: a small tinted pill at the row's end */
+          gfx_rrect(px, py, pw, ph, ph / 2, lit ? col_alpha(ACC, 0.28f) : WHITE_A(14));
+          gfx_ring(px, py, pw, ph, ph / 2, 1.2f, lit ? col_alpha(ACC2, 0.85f) : WHITE_A(75));
+          text_draw(it->tag, px + pw / 2, yy + h / 2 - text_line_height(19) / 2.0f, 19, 700, lit ? ACC2 : WHITE_A(215), 0.6f, 0, ALIGN_CENTER); right -= pw + 10; }
         if (it->sw) { gfx_circle(right - 9, yy + h / 2, 9, it->sw); gfx_ring(right - 18, yy + h / 2 - 9, 18, 18, 9, 2, BLACK_A(77)); right -= 18 + 10; }
         int px = it->tool ? 23 : 24;
-        if (it->sub[0] && it->tool) { float ly = yy + 12; text_draw(it->lb, tx, ly, px, 700, WHITE_A(255), 0, right - tx - 4, ALIGN_LEFT); text_draw_wrapped(it->sub, tx, ly + px * 1.25f + 2, 6 + CPW - 18 - tx, 3, 21, 600, WHITE_A(184), 0, ALIGN_LEFT, 26); } /* Auto-sync: what it did, on up to two lines */
-        else if (it->sub[0]) { float ly = yy + 12; text_draw(it->lb, tx, ly, px, 700, WHITE_A(255), 0, right - tx - 4, ALIGN_LEFT); text_draw(it->sub, tx, ly + px * 1.25f + 2, 21, 600, WHITE_A(184), 0, 6 + CPW - 18 - tx, ALIGN_LEFT); }
+        if (it->sub[0] && it->tool) { float ly = yy + 12; text_draw(it->lb, tx, ly, px, f || on ? 800 : 700, WHITE_A(255), 0, right - tx - 4, ALIGN_LEFT); text_draw_wrapped(it->sub, tx, ly + px * 1.25f + 2, 6 + CPW - 18 - tx, 3, 21, 600, WHITE_A(184), 0, ALIGN_LEFT, 26); } /* Auto-sync: what it did, on up to two lines */
+        else if (it->sub[0]) { float ly = yy + 12; text_draw(it->lb, tx, ly, px, f || on ? 800 : 700, WHITE_A(255), 0, right - tx - 4, ALIGN_LEFT); text_draw(it->sub, tx, ly + px * 1.25f + 2, 21, 600, WHITE_A(f || on ? 205 : 170), 0, 6 + CPW - 18 - tx, ALIGN_LEFT); }
  /* an addon's subtitle: its addon under it */
-        else text_draw(it->lb, tx, yy + h / 2 - text_line_height(px) / 2.0f, px, 700, WHITE_A(255), 0, right - tx - 4, ALIGN_LEFT);
+        else text_draw(it->lb, tx, yy + h / 2 - text_line_height(px) / 2.0f, px, f || on ? 800 : 700, WHITE_A(255), 0, right - tx - 4, ALIGN_LEFT);
         if (it->grey) gfx_opacity_pop(); }
       if (c == 0 && studio_tab_on()) studio_tab_prev(6, iy + 14 - (cn && col->items[cn - 1].k != 0 ? 10 : 0), CPW); /* (under the line: the style's picture) */
-      gfx_offset_pop(); gfx_clip_pop(); if (lfa) { gfx_offset_pop(); gfx_opacity_pop(); } }
+      gfx_offset_pop();
+      /* subtle scroll-edge fade indicators inside the column clip */
+      if (P.tray.colY[c].v < -4) gfx_rrect_v(colX + 10, clTop, CP - 30, 22, 0, RGBA(18, 16, 28, 175), RGBA(18, 16, 28, 0));
+      if (iy + P.tray.colY[c].v > colLH + 4) gfx_rrect_v(colX + 10, clTop + colLH - 22, CP - 30, 22, 0, RGBA(18, 16, 28, 0), RGBA(18, 16, 28, 175));
+      gfx_clip_pop(); if (lfa) { gfx_offset_pop(); gfx_opacity_pop(); } }
     gfx_clip_pop(); }
   else if (srcs) draw_srcs(ix, lstTop, W);
   else { /* a row: the focused card second from the left, a lit plate (and an accent line) behind it */
@@ -3630,7 +4628,17 @@ static void draw_tray(void) {
     if (fi >= 0 && fi < P.tray.n && P.tray.row[fi].k != 0) { if (!P.tray.ringW) { mo_set(&P.tray.ringX, 0); mo_set(&P.tray.ringY, 0); } mo_to(&P.tray.ringX, 30 + xs[fi], .2f, C_OUT, 0); P.tray.ringW = ws[fi]; P.tray.ringH = hs[fi]; mo_to(&P.tray.ringA, 1, .15f, C_EASE, 0); }
     else mo_to(&P.tray.ringA, 0, .15f, C_EASE, 0);
     gfx_offset_push(ox, oy);
-    if (P.tray.ringA.v > 0.001f && P.tray.ringW) { float rx = P.tray.ringX.v, rw = P.tray.ringW, rh = P.tray.ringH; gfx_opacity_push(P.tray.ringA.v); gfx_rrect(rx, 0, rw, rh, 20, WHITE_A(33)); gfx_rrect(rx + rw * 0.22f, rh + 5, rw * 0.56f, 4, 2, ACC2); gfx_opacity_pop(); }
+    if (P.tray.ringA.v > 0.001f && P.tray.ringW) {
+      float rx = P.tray.ringX.v, rw = P.tray.ringW, rh = P.tray.ringH;
+      gfx_opacity_push(P.tray.ringA.v);
+      gfx_rrect(rx, 0, rw, rh, 20, WHITE_A(ak == 3 ? 36 : 33));
+      if (ak == 3) {
+        gfx_rrect_v(rx, 0, rw, rh, 20, WHITE_A(22), WHITE_A(0));
+        gfx_ring(rx, 0, rw, rh, 20, 1.5f, WHITE_A(82));
+      }
+      gfx_rrect(rx + rw * 0.22f, rh + 5, rw * 0.56f, 4, 2, ACC2);
+      gfx_opacity_pop();
+    }
     int rf = TM.rowA.v < 0.999f; if (rf) { gfx_opacity_push(TM.rowA.v); gfx_offset_push(0, 10 * (1 - TM.rowA.v)); } /* what it lists changed: it fades in */
     for (int i = 0; i < P.tray.n; i++) { if (30 + xs[i] - P.tray.rowX.v > W || 30 + xs[i] + ws[i] - P.tray.rowX.v < 0) continue; draw_card(&P.tray.row[i], 30 + xs[i], 0, ws[i], hs[i], i == fi); }
     if (rf) { gfx_offset_pop(); gfx_opacity_pop(); }
@@ -3688,29 +4696,35 @@ static void demo_script(int ar, char *out, size_t cap) {
 static void demo_cue(int kind) {
   if (DM.cues && DM.lg == i18n_gen() && DM.kind == kind) return;
   subs_free(DM.cues, DM.ncues); DM.cues = NULL; DM.ncues = 0; DM.lg = i18n_gen(); DM.kind = kind; DM.px = 0; int ar = kind & 1; char f[2600];
-  if (kind >= 2) demo_script(ar, f, sizeof f); else snprintf(f, sizeof f, "1\n00:00:00,000 --> 09:00:00,000\n%s\n<i>%s</i>\n", ar ? DEMO_AR1 : T(DEMO_L1), ar ? DEMO_AR2 : T(DEMO_L2));
+  if (kind >= 4) snprintf(f, sizeof f, "1\n00:00:00,000 --> 09:00:00,000\n[dramatic music]\nJOHN: %s\n(whispering) %s\n", ar ? DEMO_AR1 : T(DEMO_L1), ar ? DEMO_AR2 : T(DEMO_L2));
+  else if (kind >= 2) demo_script(ar, f, sizeof f);
+  else snprintf(f, sizeof f, "1\n00:00:00,000 --> 09:00:00,000\n%s\n<i>%s</i>\n", ar ? DEMO_AR1 : T(DEMO_L1), ar ? DEMO_AR2 : T(DEMO_L2));
   DM.ncues = subs_parse_any(f, &DM.cues); if (DM.ncues < 0) DM.ncues = 0; }
 static void demo_cue_draw(float bottom, float a) {
   if (DM.ncues <= 0 || a <= 0.01f) return; const SubStyle *st = sub_style(); int px = st->px, fw = subw();
-  if (DM.px != px || DM.fw != fw) { DM.px = px; DM.fw = fw; DM.buf[0] = 0; /* (the cues showing, joined and split as draw_subs_lines does; measured once per size and font) */
-    for (int i = 0; i < DM.ncues && i < 2; i++) { size_t l = strlen(DM.buf); snprintf(DM.buf + l, sizeof DM.buf - l, "%s%s", i ? "\n" : "", DM.cues[i].t); }
+  int hi = !strcmp(store_get("subsStripHi", "false"), "true");
+  static int dmHi = -1;
+  if (DM.px != px || DM.fw != fw || dmHi != hi) { DM.px = px; DM.fw = fw; dmHi = hi; DM.buf[0] = 0; /* (the cues showing, joined and split as draw_subs_lines does; measured once per size and font) */
+    char raw[4096] = "";
+    for (int i = 0; i < DM.ncues && i < 2; i++) { size_t l = strlen(raw); snprintf(raw + l, sizeof raw - l, "%s%s", i ? "\n" : "", DM.cues[i].t); }
+    if (hi) strip_hi_text(raw, DM.buf, sizeof DM.buf); else snprintf(DM.buf, sizeof DM.buf, "%s", raw);
     DM.lines = 0; for (char *c = strtok(DM.buf, "\n"); c && DM.lines < 8; c = strtok(NULL, "\n")) DM.lp[DM.lines++] = c;
     DM.mw = 0; for (int i = 0; i < DM.lines; i++) DM.mw = fmaxf(DM.mw, text_width(DM.lp[i], px, fw, 0)); }
-  gfx_opacity_push(a); sub_lines_draw(DM.lp, DM.lines, DM.mw, SB_H - bottom - DM.lines * px * 1.35f, px, st->col, st->ol, st->bo); gfx_opacity_pop(); }
-/* the Subtitles stop (a: its showing; styledRow: the focus is on Styled subtitles) */
+  gfx_opacity_push(a); if (DM.lines > 0) sub_lines_draw(DM.lp, DM.lines, DM.mw, SB_H - bottom - DM.lines * px * 1.35f, px, st->col, st->ol, st->bo); gfx_opacity_pop(); }
+/* the Subtitles stop (a: its showing; styledRow: 1 = Styled subtitles focused, 2 = HI/SDH cleaner focused) */
 void player_studio_subs(float a, int styledRow) {
   int film = player_studio_film(), ar = player_studio_arabic(); float bottom;
   if (film) bottom = P.subB.v;
   else { float rest = SB_H * pos_pct() / 100.0f; if (!DM.subBSet) { mo_set(&DM.subB, rest); DM.subBSet = 1; } else mo_to(&DM.subB, rest, .16f, C_EASE, 0); mo_tick(&DM.subB, app_dt()); bottom = DM.subB.v; } /* (the height glides, as in the player) */
   /* the styled sample: while its row has the focus and the setting says Styled (never over a film's own styled lines) */
-  int styled = styledRow && a > 0.5f && !DM.assFail && strcmp(store_get("subsAssStyle", "styled"), "plain") && !(film && assReal);
+  int styled = styledRow == 1 && a > 0.5f && !DM.assFail && strcmp(store_get("subsAssStyle", "styled"), "plain") && !(film && assReal);
   if (styled && !demoAssOurs && !asssubs_on()) { char f[2600]; demo_script(ar, f, sizeof f); asssubs_open_script(f, ar ? "ar" : "en"); demoAssOurs = asssubs_on(); }
   else if (!styled && demoAssOurs) { asssubs_close(); demoAssOurs = 0; }
   if (demoAssOurs) { if (asssubs_too_slow()) { asssubs_close(); demoAssOurs = 0; DM.assFail = 1; }
     else { (void)sub_style(); asssubs_set_line(pos_pct() > 8 ? pos_pct() - 8 : 0); asssubs_tick(1.0, 1, 0, 24, 0, 0, SB_W, SB_H, 1920, 1080, SUB_SIZES[size_idx()] / 100.0f); } }
   if (film) { if (subDrew || player_sub_scope() == 2 || (asssubs_on() && !demoAssOurs)) return; } /* (the film's own lines show the style: drawn by draw_subs, under the studio) */
   else if (demoAssOurs && asssubs_visible()) { gfx_opacity_push(a); asssubs_draw(); gfx_opacity_pop(); return; }
-  demo_cue((styledRow ? 2 : 0) + ar); demo_cue_draw(bottom, a); } /* (styled and not rendered yet: the same words plain, a moment) */
+  demo_cue((styledRow == 2 ? 4 : styledRow == 1 ? 2 : 0) + ar); demo_cue_draw(bottom, a); } /* (styled and not rendered yet: the same words plain, a moment) */
 /* the Seek bar stop: the bar and a scrub (tex, asp: the still its sample previews are cut from, 0 none) */
 void player_studio_seek(float a, unsigned tex, float asp) {
   if (a <= 0.003f) { DM.seekOn = 0; return; }
@@ -3802,6 +4816,8 @@ void player_draw(void) {
   else if (P.quiet && P.mode != 6) live_card_draw(); /* switching channels, nothing running yet: the corner pill alone */
   else if (P.artA.v < 0.999f) hand_draw();
   draw_art();
+  { int dim = atoi(store_get("oledDim", "0")); if (dim > 0 && P.live && P.artA.v < 0.999f) { if (dim > 60) dim = 60; gfx_rect(0, 0, SB_W, SB_H, BLACK_A((dim * 255) / 100)); } } /* (v1.2.3: Night Mode / OLED dimmer overlay) */
+  { const char *wn = store_get("warmNight", "off"); if (P.live && P.artA.v < 0.999f) { if (!strcmp(wn, "warm")) gfx_rect(0, 0, SB_W, SB_H, RGBA(255, 148, 42, 26)); else if (!strcmp(wn, "candle")) gfx_rect(0, 0, SB_W, SB_H, RGBA(255, 128, 28, 48)); } } /* (v1.2.10: Warm night blue-light filter) */
   gfx_opacity_pop();
 }
 static void chapters_hook(const char *url, int p2p) { (void)url; (void)p2p; P.chapWant = 1; }
@@ -3830,7 +4846,7 @@ static void ptr_tray(float x, float y, int down) {
       if (y < PG.colTop || y > PG.colBot) return;
       for (int i = 0; i < PG.nit[c] && i < P.tray.cols[c].n; i++) if (y >= PG.itY[c][i] && y <= PG.itY[c][i] + PG.itH[c][i]) {
         TItem *it = &P.tray.cols[c].items[i]; if (!focusable(it)) return;
-        if (P.tray.c != c || P.tray.r[c] != i || P.tray.onBtn) { P.tray.c = c; P.tray.r[c] = i; P.tray.onBtn = 0; P.tray.zone = 2; }
+        if (P.tray.c != c || P.tray.r[c] != i || P.tray.onBtn || P.tray.zone != 2) { P.tray.c = c; P.tray.r[c] = i; P.tray.onBtn = 0; P.tray.zone = 2; } /* (#95: check zone != 2 so pointing from tabs into a column's active row focuses it) */
         if (down) choose(it); return; }
       return; }
     return; }
@@ -3840,6 +4856,15 @@ static void ptr_tray(float x, float y, int down) {
     if (P.tray.idx != i || P.tray.zone != 0 || P.tray.onBtn) { P.tray.idx = i; P.tray.zone = 0; P.tray.onBtn = 0; }
     if (down) choose(it); return; }
 }
+/* (#95: focused button's full pill hit width, including the opened name and the last left-group button) */
+static float btn_ptr_w(int i) {
+  float w = P.btns[i].w;
+  if (i != P.bIdx) return w;
+  if (i >= P.nL) { float d = -P.btns[i].dx.v; if (d > 0) w += d; }
+  else if (i + 1 < P.nL) { float d = P.btns[i + 1].dx.v - P.btns[i].dx.v; if (d > 0) w += d; }
+  else { float e = P.focX.v + P.focW.v - P.btns[i].x; if (e > w) w = e; }
+  return w;
+}
 void player_ptr(int type, float x, float y) {
   if (!P.open || P.closing || !P.live) return; /* the art is up (resolving): nothing to point at */
   float L25 = text_line_height(25), barTop = SB_H - 54 - 94 - 30 - L25; /* the bar's row, its times included (the track alone is a few pixels high) */
@@ -3847,15 +4872,56 @@ void player_ptr(int type, float x, float y) {
   if (type == 2) { if (P.barDown && onBar) { ptr_hv(1, x); double d = dur(); if (d > 0) { P.seekT = P.hvP * d; P.seekScrub = 1; commit_seek(); } } P.barDown = 0; return; } /* the bar seeks on release, where the pointer is then */
   int down = type == 1;
   if (P.mode == 7) { pstudio_ptr(x, y, down); return; } /* (the Player studio: its stops and choices) */
-  if (P.mode == 5 && P.styK) return; /* (the style card: the remote's keys) */
-  if (P.mode == 5) { if (down && PZ.h > 0 && y >= PZ.y && y <= PZ.y + PZ.h) { if (x >= PZ.ux && x <= PZ.ux + PZ.uw) pos_change(y < PZ.y + PZ.h / 2 ? 1 : -1); else if (x >= PZ.ox && x <= PZ.ox + PZ.ow) pos_close(); } return; } /* the position card: its keys and Done */
+  if (P.mode == 8) { /* X-Ray 2.5 hub: tabs, actor drill-down, title jump confirm, chapters, close or click outside */
+    if (XRZ.h > 0) {
+      if (down && hypotf(x - XRZ.cx, y - XRZ.cy) <= XRZ.cr + 8) { xray_close(); return; }
+      if (P.xrayPersonOn && P.xrayConfirm) {
+        if (XRZ.okH > 0 && in_box(x, y, XRZ.okX, XRZ.okY, XRZ.okW, XRZ.okH)) { P.xrayConfirmBtn = 0; if (down) xray_open_work(); return; }
+        if (XRZ.cnH > 0 && in_box(x, y, XRZ.cnX, XRZ.cnY, XRZ.cnW, XRZ.cnH)) { P.xrayConfirmBtn = 1; if (down) P.xrayConfirm = 0; return; }
+        if (down) P.xrayConfirm = 0;
+        return;
+      }
+      if (P.xrayPersonOn && down && XRZ.bh > 0 && in_box(x, y, XRZ.bx, XRZ.by, XRZ.bw, XRZ.bh)) { P.xrayPersonOn = 0; mo_set(&P.xrayX, 0); return; }
+      if (in_box(x, y, XRZ.x, XRZ.y, XRZ.w, XRZ.h)) {
+        if (!P.xrayPersonOn && XRZ.ntab && y >= XRZ.tabY && y <= XRZ.tabY + XRZ.tabH) {
+          for (int i = 0; i < XRZ.ntab; i++) if (x >= XRZ.tabX[i] && x <= XRZ.tabX[i] + XRZ.tabW[i]) {
+            P.xrayZone = 1;
+            if (down && P.xrayTab != i) { P.xrayTab = i; P.xrayIdx = 0; mo_set(&P.xrayX, 0); }
+            return;
+          }
+        }
+        if (y >= XRZ.cardY && y <= XRZ.cardY + XRZ.cardH) {
+          for (int i = 0; i < XRZ.n; i++) if (x >= XRZ.cardX[i] && x <= XRZ.cardX[i] + XRZ.cardW) {
+            P.xrayZone = 0;
+            if (P.xrayPersonOn) { P.xrayWorkIdx = i; if (down) { P.xrayConfirm = 1; P.xrayConfirmBtn = 0; } }
+            else {
+              P.xrayIdx = i;
+              if (down) { if (P.xrayTab == 0) xray_open_actor(i); else if (P.xrayTab == 1) xray_jump_scene(i); else if (P.xrayTab == 3) P.pg.reveal ^= 1u << i; }
+            }
+            return;
+          }
+        }
+        return;
+      }
+      if (down) xray_close();
+    }
+    return; }
+  if (P.mode == 5 && P.styK) { /* (#95: style cards accept pointer clicks on values, Done, or outside to close) */
+    if (down && STZ.h > 0) {
+      if (in_box(x, y, STZ.x, STZ.y, STZ.w, STZ.h)) {
+        for (int i = 0; i < STZ.n; i++) if (x >= STZ.ox[i] && x <= STZ.ox[i] + STZ.ow[i]) { style_set(STZ.ov[i]); return; }
+        if (x >= STZ.dx && x <= STZ.dx + STZ.dw) pos_close();
+      } else pos_close();
+    }
+    return; }
+  if (P.mode == 5) { if (down && PZ.h > 0 && y >= PZ.y && y <= PZ.y + PZ.h) { if (x >= PZ.ux && x <= PZ.ux + PZ.uw) pos_change(y < PZ.y + PZ.h / 2 ? 1 : -1); else if (x >= PZ.ox && x <= PZ.ox + PZ.ow) pos_close(); } else if (down && PZ.h > 0) pos_close(); return; } /* the position card: its keys and Done */
   if (P.mode == 4) { /* the delay card: its buttons; elsewhere the picture stays as it is */
     if (DG.h > 0 && y >= DG.y && y <= DG.y + DG.h) for (int i = 0; i < 4; i++) if (x >= DG.x[i] && x <= DG.x[i] + DG.w[i]) { if (P.dlyF != i) { P.dlyF = i; mo_to(&P.dlyR, (float)i, .18f, C_OUT, 0); } if (down) dly_act(i); return; }
     return; }
   if (P.mode == 2) {
     if (PG.tray && in_box(x, y, PG.x, PG.y, PG.w, PG.h)) { ptr_tray(x, y, down); return; }
     if (down) { int ak = P.tray.kind < 0 ? -P.tray.kind : P.tray.kind, ob = btn_index(ak == 1 || ak == 5 ? "eps" : ak == 6 ? "chn" : ak == 2 ? "src" : ak == 3 ? "aud" : "subs"); close_tray();
-      if (onBtns) for (int i = 0; i < P.nbtn; i++) if (i != ob && x >= P.btns[i].x && x <= P.btns[i].x + P.btns[i].w) { P.row = 0; P.bIdx = i; act(P.btns[i].id); break; } }
+      if (onBtns) for (int i = 0; i < P.nbtn; i++) if (i != ob && x >= P.btns[i].x && x <= P.btns[i].x + btn_ptr_w(i)) { P.row = 0; P.bIdx = i; act(P.btns[i].id); break; } }
     return; }
   if (P.prompt.k == 3 && MK.n && y >= MK.y + P.prY.v && y <= MK.y + P.prY.v + MK.h) for (int k = 0; k < 3; k++) if (fabsf(x - MK.cx[k]) <= MK.d / 2 + 4) { if (P.mode == 0) show_osd(1); P.mode = 3; MK.focus = 1; MK.sel = k; if (down) mk_pick(k); return; } /* (the marks, pointed at: focused; a click marks) */
   if (P.prompt.k && PG.prompt) { /* skip intro / recap, the next-up card (all of it) */
@@ -3863,7 +4929,7 @@ void player_ptr(int type, float x, float y) {
     else for (int i = 0; i < PG.npr && i < P.prompt.nbtn; i++) if (in_box(x, y, PG.prX[i], PG.prY[i], PG.prW[i], PG.prH[i])) pi = i;
     if (pi >= 0) { if (P.mode != 3 || P.prompt.idx != pi) { if (P.mode == 0) show_osd(1); P.mode = 3; P.prompt.idx = pi; } ptr_hv(0, x); if (down) prompt_go(pi); return; } }
   if (P.mode == 0 || P.mode == 3) { if (P.mode == 3) P.mode = 0; show_osd(1); } else arm_hide(); /* moving brings the controls */
-  if (onBtns) for (int i = 0; i < P.nbtn; i++) if (x >= P.btns[i].x && x <= P.btns[i].x + P.btns[i].w) { if (P.row != 0 || P.bIdx != i) { P.row = 0; P.bIdx = i; } ptr_hv(0, x); if (down) act(P.btns[i].id); return; }
+  if (onBtns) for (int i = 0; i < P.nbtn; i++) if (x >= P.btns[i].x && x <= P.btns[i].x + btn_ptr_w(i)) { if (P.row != 0 || P.bIdx != i) { P.row = 0; P.bIdx = i; } ptr_hv(0, x); if (down) act(P.btns[i].id); return; }
   if (onBar) { if (P.row != 1) P.row = 1; ptr_hv(1, x); if (down) P.barDown = 1; return; } /* the bar, its times included */
   ptr_hv(0, x);
   if (down) { if (P.seekT >= 0) commit_ok(); else toggle(); show_osd(1); } /* the picture: play / pause */
@@ -3882,7 +4948,8 @@ int player_nerd_lines(char (*out)[120], int max) {
     if (P.dts.conv && o) { /* converted here: the file's own sound, then what the TV gets ("DTS 7.1 → AC3 5.1") */
       const char *k = o->codec, *nm = !strncmp(k, "A_DTS", 5) ? "DTS" : !strncmp(k, "A_TRUEHD", 8) ? "TrueHD" : !strncmp(k, "A_EAC3", 6) ? "E-AC3" : !strncmp(k, "A_AC3", 5) ? "AC3" : !strncmp(k, "A_AAC", 5) ? "AAC" : !strncmp(k, "A_OPUS", 6) ? "Opus" : !strncmp(k, "A_FLAC", 6) ? "FLAC" : k + (strncmp(k, "A_", 2) ? 0 : 2);
       char oc[8] = ""; if (o->channels >= 3) snprintf(oc, sizeof oc, " %d.1", o->channels - 1); else if (o->channels > 0) snprintf(oc, sizeof oc, " %d.0", o->channels);
-      snprintf(out[n++], 120, "audio  %s%s \xe2\x86\x92 %s", nm, oc, P.dts.outDesc[0] ? P.dts.outDesc : "AC3"); }
+      if (P.dts.copyA) snprintf(out[n++], 120, "audio  %s%s (copied)", nm, oc);
+      else snprintf(out[n++], 120, "audio  %s%s \xe2\x86\x92 %s", nm, oc, P.dts.outDesc[0] ? P.dts.outDesc : "AC3"); }
     else snprintf(out[n++], 120, "audio  %s%s", c && c->codec[0] ? c->codec : "not reported yet", ch); }
   if (n < max) snprintf(out[n++], 120, "buffer  %.0f s ahead  ·  %s", buf > 0 ? buf : 0, P.isP2p ? "torrent" : P.isHls ? "HLS" : "direct");
   if (n < max && P.isP2p) { char pl[96]; if (p2p_peer_line(pl, sizeof pl)) snprintf(out[n++], 120, "p2p  %s", pl); }
@@ -3947,29 +5014,33 @@ static void font_card_draw(float a) {
   { const char *nm = cur ? (ar ? SUBF_AR[cur] : SUBF_LAT[cur]) : T("Default"); float e = (float)((now_() - P.posAt) / 0.22); e = e < 0 ? 0 : e > 1 ? 1 : e; float lift = 6 * (1 - ease_apply(EASE_OUT, e)), vx = x + 28;
     char nb[96]; snprintf(nb, sizeof nb, ar ? "%s  \xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7" : "%s", nm); text_draw(nb, vx + VW / 2, cy - 30 - lift, 32, text_sub_weight(600, ar ? 0 : cur, ar ? cur : 0), WHITE_A(255), 0, VW, ALIGN_CENTER); text_draw(T(ar ? "Arabic subtitle font" : "Subtitle font"), vx + VW / 2, cy + 18, 20, 600, WHITE_A(160), 0.3f, VW, ALIGN_CENTER); }
   float ox = x + 28 + VW + 24; const char *smp = ar ? "\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7" : "Aa"; /* (the Arabic sample: the same word everywhere, مرحبا) */
+  STZ.x = x; STZ.y = y; STZ.w = w; STZ.h = h; STZ.n = 5;
   for (int k = 0; k < 5; k++) { int i = lo + k, on = i == cur; float bh = 58, by = cy - bh / 2; int fw = text_sub_weight(600, ar ? 0 : i, ar ? i : 0);
+    STZ.ox[k] = ox; STZ.ow[k] = CW; STZ.ov[k] = i;
     gfx_rrect_v(ox, by, CW, bh, 14, RGB(46, 48, 60), RGB(14, 14, 20)); text_draw(smp, ox + CW / 2, cy - text_line_height(28) / 2, 28, fw, WHITE_A(240), 0, CW - 12, ALIGN_CENTER);
     if (on) gfx_ring_out(ox, by, CW, bh, 14, 3, ACC2); else gfx_ring(ox, by, CW, bh, 14, 1, WHITE_A(40)); ox += CW + 12; }
   float sep = ox - 12 + 28; gfx_rect(sep, cy - 30, 1.5f, 60, WHITE_A(40));
-  float dx = sep + 2 + 28; lglass_accent(dx, cy - B / 2, dw, B, B / 2, 1); text_draw(dn, dx + dw / 2, cy - text_line_height(26) / 2.0f, 26, 700, ACC_FG, 0, 0, ALIGN_CENTER);
+  float dx = sep + 2 + 28; STZ.dx = dx; STZ.dw = dw; lglass_accent(dx, cy - B / 2, dw, B, B / 2, 1); text_draw(dn, dx + dw / 2, cy - text_line_height(26) / 2.0f, 26, 700, ACC_FG, 0, 0, ALIGN_CENTER);
   { float hy = y + h + 22; key_hint(SB_W / 2 - 60, hy, K_LEFT, NULL, WHITE_A(150), 0); key_hint(SB_W / 2 + 22, hy, K_RIGHT, NULL, WHITE_A(150), 0); }
   gfx_offset_pop(); gfx_opacity_pop(); }
 static void style_draw(float a);
 void player_dev_fontcard(int k) { P.styK = k; P.posAt = 0; if (k >= 5) font_card_draw(1); else style_draw(1); } /* (development: SB_FONTCARD=5|6 draws the fonts' card over any screen, 1 the size row) */
 static void style_draw(float a) { /* [ value · what it is ]  [ the choices, the one in use lit ]  |  [ Done ] */
-  if (P.styK >= 5) { font_card_draw(a); return; }
-  static const char *const CN[3] = { "White", "Yellow", "Cyan" }, *const BN[3] = { "None", "Solid", "Transparent" }, *const TT[5] = { "", "Subtitle size", "Subtitle colour", "Subtitle background", "Subtitle brightness" };
+  if (P.styK == 5 || P.styK == 6) { font_card_draw(a); return; }
+  static const char *const CN[3] = { "White", "Yellow", "Cyan" }, *const BN[3] = { "None", "Solid", "Transparent" }, *const AN[4] = { "Auto", "Center", "Left", "Right" }, *const TT[8] = { "", "Subtitle size", "Subtitle colour", "Subtitle background", "Subtitle brightness", "", "", "Subtitle alignment" };
   int n = style_n(), cur = style_idx(); const float h = 120, VW = 250, B = 76; static TMemo dW; const char *dn = T("Done"); float dw = tm_width(&dW, dn, 26, 700, 0) + 64;
-  float ow[16], tot = 0; for (int i = 0; i < n; i++) { if (P.styK == 1) { char v[8]; snprintf(v, sizeof v, "%d%%", SUB_SIZES[i]); ow[i] = text_width(v, 22, 700, 0) + 34; } else ow[i] = P.styK == 2 ? 56 : 96; tot += ow[i] + (i ? 12 : 0); }
+  float ow[16], tot = 0; for (int i = 0; i < n; i++) { if (P.styK == 1) { char v[8]; snprintf(v, sizeof v, "%d%%", SUB_SIZES[i]); ow[i] = text_width(v, 22, 700, 0) + 34; } else if (P.styK == 7) { ow[i] = text_width(T(AN[i]), 22, 700, 0) + 40; } else ow[i] = P.styK == 2 ? 56 : 96; tot += ow[i] + (i ? 12 : 0); }
   float w = 28 + VW + 24 + tot + 28 + 2 + 28 + dw + 28, x = SB_W / 2 - w / 2, y = 44 - 24 * (1 - a), cy = y + h / 2;
   gfx_opacity_push(a); gfx_offset_push(nudge_x(&P.nudge), nudge_y(&P.nudge));
   gfx_shadow(x, y + 14, w, h, 30, 40, BLACK_A(110)); gfx_rrect(x, y, w, h, 30, RGBA(18, 16, 28, 222)); gfx_rrect_v(x, y, w, h, 30, WHITE_A(18), WHITE_A(4)); gfx_ring(x, y, w, h, 30, 1, WHITE_A(36));
-  { char v[32]; if (P.styK == 1) snprintf(v, sizeof v, "%d %%", SUB_SIZES[cur]); else if (P.styK == 4) snprintf(v, sizeof v, "%s %%", SUB_BRIGHT[cur]); else snprintf(v, sizeof v, "%s", T(P.styK == 2 ? CN[cur] : BN[cur]));
+  { char v[32]; if (P.styK == 1) snprintf(v, sizeof v, "%d %%", SUB_SIZES[cur]); else if (P.styK == 4) snprintf(v, sizeof v, "%s %%", SUB_BRIGHT[cur]); else if (P.styK == 7) snprintf(v, sizeof v, "%s", T(AN[cur])); else snprintf(v, sizeof v, "%s", T(P.styK == 2 ? CN[cur] : BN[cur]));
     float e = (float)((now_() - P.posAt) / 0.22); e = e < 0 ? 0 : e > 1 ? 1 : e; float lift = 6 * (1 - ease_apply(EASE_OUT, e)), vx = x + 28;
     text_draw(v, vx + VW / 2, cy - 30 - lift, 36, 800, WHITE_A(255), -0.4f, VW, ALIGN_CENTER); text_draw(T(TT[P.styK]), vx + VW / 2, cy + 18, 20, 600, WHITE_A(160), 0.3f, VW, ALIGN_CENTER); }
   float ox = x + 28 + VW + 24; const SubStyle *st = sub_style();
+  STZ.x = x; STZ.y = y; STZ.w = w; STZ.h = h; STZ.n = n < 16 ? n : 16;
   for (int i = 0; i < n; i++) { int on = i == cur; float bw = ow[i], bh = P.styK == 2 ? 56 : 58, by = cy - bh / 2;
-    if (P.styK == 1) { char v[8]; snprintf(v, sizeof v, "%d%%", SUB_SIZES[i]); if (on) { lglass_accent(ox, by, bw, bh, bh / 2, 1); } else gfx_rrect(ox, by, bw, bh, bh / 2, WHITE_A(22));
+    if (i < 16) { STZ.ox[i] = ox; STZ.ow[i] = bw; STZ.ov[i] = i; }
+    if (P.styK == 1 || P.styK == 7) { char v[32]; if (P.styK == 1) snprintf(v, sizeof v, "%d%%", SUB_SIZES[i]); else snprintf(v, sizeof v, "%s", T(AN[i])); if (on) { lglass_accent(ox, by, bw, bh, bh / 2, 1); } else gfx_rrect(ox, by, bw, bh, bh / 2, WHITE_A(22));
       text_draw(v, ox + bw / 2, cy - text_line_height(22) / 2, 22, 700, on ? ACC_FG : WHITE_A(225), 0, 0, ALIGN_CENTER); }
     else if (P.styK == 2) { float r = 22, ccx = ox + bw / 2; if (on) gfx_ring_out(ccx - r - 5, cy - r - 5, 2 * r + 10, 2 * r + 10, r + 5, 3, ACC2); gfx_circle(ccx, cy, r, hexcol(SUB_COLORS[i])); gfx_ring(ccx - r, cy - r, 2 * r, 2 * r, r, 1.5f, BLACK_A(70));
       if (on) icon_draw("check", ccx - 11, cy - 11, 22, RGB(20, 18, 28)); }
@@ -3984,13 +5055,23 @@ static void style_draw(float a) { /* [ value · what it is ]  [ the choices, the
       if (on) gfx_ring_out(ox, by, bw, bh, 14, 3, ACC2); else gfx_ring(ox, by, bw, bh, 14, 1, WHITE_A(40)); }
     ox += bw + 12; }
   float sep = ox - 12 + 28; gfx_rect(sep, cy - 30, 1.5f, 60, WHITE_A(40));
-  float dx = sep + 2 + 28; lglass_accent(dx, cy - B / 2, dw, B, B / 2, 1); text_draw(dn, dx + dw / 2, cy - text_line_height(26) / 2.0f, 26, 700, ACC_FG, 0, 0, ALIGN_CENTER);
+  float dx = sep + 2 + 28; STZ.dx = dx; STZ.dw = dw; lglass_accent(dx, cy - B / 2, dw, B, B / 2, 1); text_draw(dn, dx + dw / 2, cy - text_line_height(26) / 2.0f, 26, 700, ACC_FG, 0, 0, ALIGN_CENTER);
   { float hy = y + h + 22; key_hint(SB_W / 2 - 60, hy, K_LEFT, NULL, WHITE_A(150), 0); key_hint(SB_W / 2 + 22, hy, K_RIGHT, NULL, WHITE_A(150), 0); } /* (the keys that change it) */
   gfx_offset_pop(); gfx_opacity_pop();
+  if (xrQuoteOn) {
+    float kw = 980, kh = 390, kx = (SB_W - kw) / 2, ky = SB_H - kh - 44;
+    gfx_shadow(kx, ky + 12, kw, kh, 26, 36, BLACK_A(170));
+    gfx_rrect(kx, ky, kw, kh, 26, RGBA(14, 13, 22, 248));
+    gfx_ring(kx, ky, kw, kh, 26, 1.5f, col_alpha(ACC2, 0.72f));
+    char ql[120]; snprintf(ql, sizeof ql, "%s: %s", T("Search subtitle quotes"), xrQuoteQ[0] ? xrQuoteQ : "\xe2\x80\xa6");
+    text_draw(ql, kx + 28, ky + 20, 24, 700, WHITE_A(245), 0, kw - 56, ALIGN_LEFT);
+    osk_draw(&xrOsk, kx + 24, ky + 66, kw - 48);
+  }
 }
 static void pos_draw(void) {
-  float a = P.posA.v; if (a <= 0.004f) { PZ.h = 0; return; }
+  float a = P.posA.v; if (a <= 0.004f) { PZ.h = 0; STZ.h = 0; return; }
   if (P.styK) { PZ.h = 0; style_draw(a); return; }
+  STZ.h = 0;
   /* [ 12 % · Subtitle position ]  [Up Higher / Down Lower]  |  [ Done ]: the height large, the keys beside it */
   const float h = 120, VW = 250; static TMemo dW, hW1, hW2; const char *dn = T("Done"), *hu = T("Higher"), *hd = T("Lower");
   float dw = tm_width(&dW, dn, 26, 700, 0) + 64, hw = 38 + 10 + fmaxf(tm_width(&hW1, hu, 22, 600, 0), tm_width(&hW2, hd, 22, 600, 0));
@@ -4005,6 +5086,15 @@ static void pos_draw(void) {
   float ox = sep + 2 + 28, B = 76; lglass_accent(ox, cy - B / 2, dw, B, B / 2, 1); text_draw(dn, ox + dw / 2, cy - text_line_height(26) / 2.0f, 26, 700, ACC_FG, 0, 0, ALIGN_CENTER);
   PZ.y = y; PZ.h = h; PZ.ux = hx; PZ.uw = hw; PZ.ox = ox; PZ.ow = dw;
   gfx_offset_pop(); gfx_opacity_pop();
+  if (xrQuoteOn) {
+    float kw = 980, kh = 390, kx = (SB_W - kw) / 2, ky = SB_H - kh - 44;
+    gfx_shadow(kx, ky + 12, kw, kh, 26, 36, BLACK_A(170));
+    gfx_rrect(kx, ky, kw, kh, 26, RGBA(14, 13, 22, 248));
+    gfx_ring(kx, ky, kw, kh, 26, 1.5f, col_alpha(ACC2, 0.72f));
+    char ql[120]; snprintf(ql, sizeof ql, "%s: %s", T("Search subtitle quotes"), xrQuoteQ[0] ? xrQuoteQ : "\xe2\x80\xa6");
+    text_draw(ql, kx + 28, ky + 20, 24, 700, WHITE_A(245), 0, kw - 56, ALIGN_LEFT);
+    osk_draw(&xrOsk, kx + 24, ky + 66, kw - 48);
+  }
 }
 static void dly_draw(void) {
   float a = P.dlyA.v; if (a <= 0.004f) { DG.h = 0; return; }
@@ -4033,4 +5123,496 @@ static void dly_draw(void) {
     const char *m = P.subDelay > 0 ? T("Subtitles later") : P.subDelay < 0 ? T("Subtitles earlier") : T("Subtitle delay");
     text_draw(m, vx + VW / 2, cy + 18, 20, 600, WHITE_A(160), 0.3f, VW, ALIGN_CENTER); }
   gfx_offset_pop(); gfx_opacity_pop();
+  if (xrQuoteOn) {
+    float kw = 980, kh = 390, kx = (SB_W - kw) / 2, ky = SB_H - kh - 44;
+    gfx_shadow(kx, ky + 12, kw, kh, 26, 36, BLACK_A(170));
+    gfx_rrect(kx, ky, kw, kh, 26, RGBA(14, 13, 22, 248));
+    gfx_ring(kx, ky, kw, kh, 26, 1.5f, col_alpha(ACC2, 0.72f));
+    char ql[120]; snprintf(ql, sizeof ql, "%s: %s", T("Search subtitle quotes"), xrQuoteQ[0] ? xrQuoteQ : "\xe2\x80\xa6");
+    text_draw(ql, kx + 28, ky + 20, 24, 700, WHITE_A(245), 0, kw - 56, ALIGN_LEFT);
+    osk_draw(&xrOsk, kx + 24, ky + 66, kw - 48);
+  }
+}
+/* ---- X-Ray Episode Info & Cast overlay (mode 8): liquid-glass panel at the lower half, keeping the video visible ---- */
+static void xray_initials_tv(const char *name, char *out, size_t cap) {
+  out[0] = 0; if (!name || !*name) return;
+  const char *p = name; while (*p == ' ') p++;
+  size_t o = 0; if (*p && o + 1 < cap) out[o++] = (char)((*p >= 'a' && *p <= 'z') ? *p - 32 : *p);
+  const char *sp = strrchr(p, ' '); if (sp && sp[1] && o + 1 < cap) out[o++] = (char)((sp[1] >= 'a' && sp[1] <= 'z') ? sp[1] - 32 : sp[1]);
+  out[o] = 0;
+}
+static void xray_draw(void) {
+  float a = P.xrayA.v; if (a <= 0.004f) { XRZ.h = 0; return; }
+  const float W = 1520, H = 566, x = (SB_W - W) / 2, y = SB_H - 64 - H + 32 * (1 - a);
+  XRZ.x = x; XRZ.y = y; XRZ.w = W; XRZ.h = H; XRZ.n = 0;
+  gfx_opacity_push(a); gfx_offset_push(nudge_x(&P.nudge) * (P.mode == 8), nudge_y(&P.nudge) * (P.mode == 8));
+  gfx_shadow(x, y + 14, W, H, 28, 44, BLACK_A(155));
+  lglass_shell(x, y, W, H, 28, RGBA(14, 12, 22, 226), 1);
+  gfx_rrect_v(x, y, W, H, 28, WHITE_A(16), WHITE_A(3));
+  gfx_ring(x, y, W, H, 28, 1.5f, WHITE_A(44));
+  float pad = 34, hy = y + 26, icy = hy + 26;
+  XRZ.ntab = 0; XRZ.bh = 0;
+  /* Close button (right edge) */
+  XRZ.cr = 22; XRZ.cx = x + W - pad - XRZ.cr; XRZ.cy = icy;
+  gfx_circle(XRZ.cx, XRZ.cy, XRZ.cr, WHITE_A(18));
+  gfx_ring(XRZ.cx - XRZ.cr, XRZ.cy - XRZ.cr, 2 * XRZ.cr, 2 * XRZ.cr, XRZ.cr, 1.2f, WHITE_A(42));
+  text_draw("\xc3\x97", XRZ.cx, XRZ.cy - text_line_height(28) / 2.0f - 1, 28, 700, WHITE_A(225), 0, 0, ALIGN_CENTER);
+
+  /* ---- Actor Drill-Down view inside X-Ray ---- */
+  if (P.xrayPersonOn) {
+    const char *bk = T("Back");
+    float bw = text_width(bk, 21, 700, 0) + 46, bh = 44, bx = x + pad, by = icy - bh / 2;
+    XRZ.bx = bx; XRZ.by = by; XRZ.bw = bw; XRZ.bh = bh;
+    gfx_rrect(bx, by, bw, bh, bh / 2, WHITE_A(18));
+    gfx_ring(bx, by, bw, bh, bh / 2, 1.2f, WHITE_A(46));
+    text_draw("\xe2\x86\x90", bx + 16, icy - text_line_height(22) / 2.0f - 1, 22, 700, WHITE_A(235), 0, 0, ALIGN_LEFT);
+    text_draw(bk, bx + 40, icy - text_line_height(21) / 2.0f, 21, 700, WHITE_A(240), 0, 0, ALIGN_LEFT);
+    text_draw(P.xrayPName, bx + bw + 20, icy - text_line_height(30) / 2.0f, 30, 800, WHITE_A(255), -0.3f, XRZ.cx - XRZ.cr - (bx + bw + 40), ALIGN_LEFT);
+    float divY = hy + 64; gfx_rect(x + pad, divY, W - 2 * pad, 1, WHITE_A(20));
+    const CreditPerson *cp = NULL;
+    int pst = credits_person_info(P.xrayPersonTid, &cp);
+    float py0 = divY + 18, d = 112;
+    if (!P.xrayPImg[0] && P.id[0]) { const Credit *cc = NULL; int cn = credits_get(P.type, P.id, &cc); for (int ci = 0; ci < cn && cc; ci++) if (cc[ci].img[0] && !strcmp(cc[ci].name, P.xrayPName)) { snprintf(P.xrayPImg, sizeof P.xrayPImg, "%s", cc[ci].img); break; } }
+    GLuint ptex = P.xrayPImg[0] ? img_get_shaped(P.xrayPImg, (int)d, (int)d, (int)(d / 2), 2) : 0;
+    if (ptex) ph_picture(ptex, x + pad, py0, d, d, d / 2, WHITE_A(255));
+    else {
+      gfx_circle(x + pad + d / 2, py0 + d / 2, d / 2, col_alpha(ACC, 0.28f));
+      char ini[4]; xray_initials_tv(P.xrayPName, ini, sizeof ini);
+      text_draw(ini, x + pad + d / 2, py0 + d / 2 - text_line_height(34) / 2.0f, 34, 800, ACC2, 0, 0, ALIGN_CENTER);
+    }
+    gfx_ring(x + pad, py0, d, d, d / 2, 1.8f, col_alpha(ACC2, 0.72f));
+    float bx2 = x + pad + d + 26, bw2 = W - 2 * pad - d - 26;
+    char subLn[220] = "";
+    if (P.xrayPRole[0]) snprintf(subLn, sizeof subLn, "%s", P.xrayPRole);
+    if (cp && cp->birth[0]) { size_t o = strlen(subLn); snprintf(subLn + o, sizeof subLn - o, "%s%.4s%s%s", o ? "  \xc2\xb7  " : "", cp->birth, cp->place[0] ? " · " : "", cp->place); }
+    if (subLn[0]) text_draw(subLn, bx2, py0 + 2, 22, 700, ACC2, 0, bw2, ALIGN_LEFT);
+    const char *bioTxt = (cp && cp->bio[0]) ? cp->bio : credits_wiki_bio(P.xrayPName);
+    if (bioTxt && bioTxt[0]) text_draw_wrapped(bioTxt, bx2, py0 + 34, bw2, 3, 21, 500, WHITE_A(212), 0, ALIGN_LEFT, 29);
+    else if (pst < 0) text_draw(T("Loading biography…"), bx2, py0 + 38, 21, 500, WHITE_A(155), 0, bw2, ALIGN_LEFT);
+    else text_draw(T("No biography available"), bx2, py0 + 38, 21, 500, WHITE_A(145), 0, bw2, ALIGN_LEFT);
+
+    float kfY = divY + 150;
+    static UMemo kfU; const char *kfh = um_upper(&kfU, T("Known for"));
+    text_draw(kfh, x + pad, kfY, 19, 800, ACC2, 1.8f, 300, ALIGN_LEFT);
+    if (cp && cp->nworks > 0 && !P.xrayConfirm) {
+      text_draw(T("OK to open title"), x + W - pad, kfY, 18, 600, WHITE_A(135), 0, 360, ALIGN_RIGHT);
+    }
+    float rowY = kfY + 34, cardW = 160, cardH = 264, gap = 16, vw = W - 2 * pad;
+    XRZ.cardY = rowY; XRZ.cardW = cardW; XRZ.cardH = cardH;
+    int nw = cp ? cp->nworks : 0; P.xrayWorkN = nw;
+    if (nw > 0 && P.xrayWorkIdx >= nw) P.xrayWorkIdx = nw - 1;
+    if (pst < 0) {
+      float sx = x + W / 2, sy2 = rowY + cardH / 2;
+      gfx_ring(sx - 18, sy2 - 18, 36, 36, 18, 3, WHITE_A(48));
+      float ph = clock_ph(0.9) * 6.2832f; for (int q = 0; q <= 10; q++) { float an = ph - 2.356f + 1.5708f * q / 10; gfx_circle(sx + cosf(an) * 16.5f, sy2 + sinf(an) * 16.5f, 2, ACC2); }
+    } else if (nw == 0) {
+      text_draw(T("No filmography available"), x + pad, rowY + 32, 22, 500, WHITE_A(145), 0, vw, ALIGN_LEFT);
+    } else {
+      float totW = nw * (cardW + gap) - gap;
+      float want = P.xrayWorkIdx * (cardW + gap) - (vw - cardW) / 2;
+      if (want > totW - vw) want = totW - vw; if (want < 0) want = 0;
+      mo_to(&P.xrayX, want, .24f, C_OUT, 0);
+      gfx_clip_push(x + pad, rowY - 6, vw, cardH + 18);
+      XRZ.n = nw < 16 ? nw : 16;
+      for (int i = 0; i < nw; i++) {
+        const PersonWork *wk = &cp->works[i];
+        float cx2 = x + pad + i * (cardW + gap) - P.xrayX.v;
+        if (i < 16) XRZ.cardX[i] = cx2;
+        if (cx2 + cardW < x + pad || cx2 > x + pad + vw) continue;
+        int foc = P.mode == 8 && i == P.xrayWorkIdx;
+        gfx_rrect(cx2, rowY, cardW, cardH, 18, foc ? WHITE_A(28) : WHITE_A(10));
+        gfx_ring(cx2, rowY, cardW, cardH, 18, foc ? 1.8f : 1, foc ? col_alpha(ACC2, 0.85f) : WHITE_A(22));
+        float pw3 = cardW - 16, ph3 = 186, px3 = cx2 + 8, py3 = rowY + 8;
+        GLuint pt = wk->poster[0] ? img_get_shaped(wk->poster, (int)pw3, (int)ph3, 12, 1) : 0;
+        if (pt) ph_picture(pt, px3, py3, pw3, ph3, 12, WHITE_A(255));
+        else gfx_rrect(px3, py3, pw3, ph3, 12, WHITE_A(14));
+        if (wk->rating >= 1.0f) {
+          char rt[12]; snprintf(rt, sizeof rt, "%.1f", wk->rating);
+          float rw3 = text_width(rt, 16, 800, 0) + 18;
+          gfx_rrect(px3 + pw3 - rw3 - 6, py3 + 6, rw3, 24, 12, RGBA(14, 12, 22, 200));
+          text_draw(rt, px3 + pw3 - rw3 / 2 - 6, py3 + 6 + (24 - text_line_height(16)) / 2, 16, 800, RGB(0xf8, 0xd5, 0x52), 0, 0, ALIGN_CENTER);
+        }
+        text_draw(wk->title, cx2 + 10, py3 + ph3 + 10, 19, foc ? 800 : 700, WHITE_A(250), 0, cardW - 20, ALIGN_LEFT);
+        if (wk->year[0]) text_draw(wk->year, cx2 + 10, py3 + ph3 + 10 + text_line_height(19) + 2, 17, 600, WHITE_A(160), 0, cardW - 20, ALIGN_LEFT);
+      }
+      if (P.xrayX.v > 4) gfx_rrect_h(x + pad, rowY - 4, 48, cardH + 10, 0, RGBA(14, 12, 22, 210), RGBA(14, 12, 22, 0));
+      if (totW - P.xrayX.v > vw + 4) gfx_rrect_h(x + pad + vw - 48, rowY - 4, 48, cardH + 10, 0, RGBA(14, 12, 22, 0), RGBA(14, 12, 22, 210));
+      gfx_clip_pop();
+    }
+    XRZ.okH = 0; XRZ.cnH = 0;
+    if (P.xrayConfirm && cp && P.xrayWorkIdx >= 0 && P.xrayWorkIdx < cp->nworks) {
+      const PersonWork *wk = &cp->works[P.xrayWorkIdx];
+      float bw3 = 760, bh3 = 148, bx3 = x + (W - bw3) / 2, by3 = y + H - bh3 - 26;
+      gfx_shadow(bx3, by3 + 12, bw3, bh3, 24, 34, BLACK_A(170));
+      gfx_rrect(bx3, by3, bw3, bh3, 24, RGBA(18, 16, 28, 244));
+      gfx_rrect_v(bx3, by3, bw3, bh3, 24, WHITE_A(18), WHITE_A(0));
+      gfx_ring(bx3, by3, bw3, bh3, 24, 1.5f, col_alpha(ACC2, 0.72f));
+      char q[220]; snprintf(q, sizeof q, "%s", T1("Stop playback and open {title}?", "title", wk->title));
+      text_draw(q, bx3 + bw3 / 2, by3 + 24, 24, 700, WHITE_A(250), 0, bw3 - 48, ALIGN_CENTER);
+      const char *okL = T("Open details"), *cnL = T("Cancel");
+      float okW = text_width(okL, 22, 800, 0) + 56, cnW = text_width(cnL, 22, 700, 0) + 52, btnH = 48, btnY = by3 + bh3 - btnH - 22;
+      float totB = okW + 16 + cnW, bx0 = bx3 + (bw3 - totB) / 2;
+      int f0 = P.xrayConfirmBtn == 0, f1 = P.xrayConfirmBtn == 1;
+      XRZ.okX = bx0; XRZ.okY = btnY; XRZ.okW = okW; XRZ.okH = btnH;
+      XRZ.cnX = bx0 + okW + 16; XRZ.cnY = btnY; XRZ.cnW = cnW; XRZ.cnH = btnH;
+      gfx_rrect(XRZ.okX, btnY, okW, btnH, btnH / 2, f0 ? ACC : WHITE_A(18));
+      gfx_ring(XRZ.okX, btnY, okW, btnH, btnH / 2, 1.4f, f0 ? WHITE_A(90) : WHITE_A(34));
+      text_draw(okL, XRZ.okX + okW / 2, btnY + (btnH - text_line_height(22)) / 2, 22, 800, f0 ? ACC_FG : WHITE_A(230), 0, 0, ALIGN_CENTER);
+      gfx_rrect(XRZ.cnX, btnY, cnW, btnH, btnH / 2, f1 ? ACC : WHITE_A(18));
+      gfx_ring(XRZ.cnX, btnY, cnW, btnH, btnH / 2, 1.4f, f1 ? WHITE_A(90) : WHITE_A(34));
+      text_draw(cnL, XRZ.cnX + cnW / 2, btnY + (btnH - text_line_height(22)) / 2, 22, 700, f1 ? ACC_FG : WHITE_A(225), 0, 0, ALIGN_CENTER);
+    }
+    gfx_offset_pop(); gfx_opacity_pop();
+    return;
+  }
+
+  /* ---- Top Bar: Icon Badge + Title on left, 3 Gliding X-Ray Tabs in middle-right ---- */
+  float icx = x + pad + 22;
+  gfx_circle(icx, icy, 22, col_alpha(ACC, 0.24f));
+  gfx_ring(icx - 22, icy - 22, 44, 44, 22, 1.2f, col_alpha(ACC2, 0.58f));
+  icon_draw("info", icx - 12, icy - 12, 24, ACC2);
+  /* 3 gliding tabs right of center */
+  const char *tLbl[4] = { T("Overview & Cast"), T("Scenes"), T("Stream"), T("Parents guide") };
+  float tW[4], tX[4], tabsTot = 0, tH = 44, tY = icy - tH / 2;
+  for (int i = 0; i < 4; i++) { tW[i] = text_width(tLbl[i], 21, 700, 0) + 40; tabsTot += tW[i] + (i ? 10 : 0); }
+  float tabsX0 = XRZ.cx - XRZ.cr - 24 - tabsTot;
+  float txCur = tabsX0;
+  XRZ.ntab = 4; XRZ.tabY = tY; XRZ.tabH = tH;
+  for (int i = 0; i < 4; i++) { tX[i] = txCur; XRZ.tabX[i] = txCur; XRZ.tabW[i] = tW[i];
+    gfx_rrect(txCur, tY, tW[i], tH, tH / 2, WHITE_A(12)); gfx_ring(txCur, tY, tW[i], tH, tH / 2, 1.2f, WHITE_A(28));
+    txCur += tW[i] + 10; }
+  { int tf = P.xrayZone == 1;
+    mo_to(&P.xrayTabX, tX[P.xrayTab] - tabsX0, .24f, C_OUT, 0);
+    float px3 = tabsX0 + P.xrayTabX.v, pw3 = tW[P.xrayTab];
+    gfx_rrect(px3, tY, pw3, tH, tH / 2, tf ? ACC : WHITE_A(46));
+    gfx_rrect_v(px3, tY, pw3, tH, tH / 2, WHITE_A(tf ? 42 : 18), WHITE_A(0));
+    gfx_ring(px3, tY, pw3, tH, tH / 2, 1.5f, tf ? WHITE_A(90) : col_alpha(ACC2, 0.72f));
+  }
+  for (int i = 0; i < 4; i++) {
+    int on = i == P.xrayTab, tf = P.xrayZone == 1;
+    text_draw(tLbl[i], tX[i] + tW[i] / 2, icy - text_line_height(21) / 2.0f, 21, 700, on ? (tf ? ACC_FG : WHITE_A(255)) : WHITE_A(210), 0, 0, ALIGN_CENTER);
+  }
+  /* Title & Episode subtitle on left */
+  float tx = x + pad + 58, twMax = tabsX0 - tx - 22;
+  char epLn[260] = "";
+  if (P.season > 0 || P.episode > 0) {
+    if (P.season >= 0) snprintf(epLn, sizeof epLn, "S%d:E%d%s%s", P.season, P.episode, P.epTitle[0] ? "  \xc2\xb7  " : "", P.epTitle);
+    else snprintf(epLn, sizeof epLn, "E%d%s%s", P.episode, P.epTitle[0] ? "  \xc2\xb7  " : "", P.epTitle);
+  } else if (P.year[0]) snprintf(epLn, sizeof epLn, "%s", P.year);
+  text_draw(P.name, tx, hy - 4, 29, 800, WHITE_A(255), -0.3f, twMax, ALIGN_LEFT);
+  if (epLn[0]) text_draw(epLn, tx, hy + text_line_height(29) + 1, 20, 700, ACC2, 0, twMax, ALIGN_LEFT);
+  float divY = hy + 68;
+  gfx_rect(x + pad, divY, W - 2 * pad, 1, WHITE_A(20));
+
+  /* ---- TAB 0: Overview & Cast ---- */
+  if (P.xrayTab == 0) {
+    /* Metadata pill strip + Synopsis */
+    float sy = divY + 14, mx = x + pad, ph2 = 34;
+    char rating[24] = "", rtStr[40] = "", genStr[140] = "";
+    if (P.meta) { const char *ir = js_str(P.meta, "imdbRating", ""); if (ir && *ir && strcmp(ir, "N/A")) snprintf(rating, sizeof rating, "%s", ir); }
+    { double dn = dur(); if (dn >= 60) { int m = (int)((dn + 30) / 60); if (m >= 60) snprintf(rtStr, sizeof rtStr, "%dh %dm", m / 60, m % 60); else snprintf(rtStr, sizeof rtStr, "%d min", m); }
+      else if (P.meta) { const char *rt = js_str(P.meta, "runtime", ""); if (rt && *rt) snprintf(rtStr, sizeof rtStr, "%s", rt); } }
+    { const cJSON *ga = P.meta ? js_arr(P.meta, "genres") : NULL;
+      if (ga && cJSON_GetArraySize(ga) > 0) { size_t o = 0; int k = 0; const cJSON *g; cJSON_ArrayForEach(g, ga) { if (!cJSON_IsString(g) || !g->valuestring[0] || k >= 3) continue; o += (size_t)snprintf(genStr + o, sizeof genStr - o, "%s%s", k ? "  \xc2\xb7  " : "", T(g->valuestring)); if (o >= sizeof genStr) break; k++; } }
+      else if (P.genre[0]) snprintf(genStr, sizeof genStr, "%s", T(P.genre)); }
+    if (rating[0]) {
+      float rw = 18 + 8 + text_width(rating, 19, 800, 0) + 24;
+      gfx_rrect(mx, sy, rw, ph2, ph2 / 2, RGBA(245, 197, 24, 38)); gfx_ring(mx, sy, rw, ph2, ph2 / 2, 1.2f, RGBA(245, 197, 24, 135));
+      icon_draw("star", mx + 10, sy + ph2 / 2 - 9, 18, RGB(0xf5, 0xc5, 0x18));
+      text_draw(rating, mx + 32, sy + (ph2 - text_line_height(19)) / 2, 19, 800, RGB(0xf8, 0xd5, 0x52), 0, 0, ALIGN_LEFT);
+      mx += rw + 10;
+    }
+    if (rtStr[0]) {
+      float rw = text_width(rtStr, 19, 700, 0) + 24;
+      gfx_rrect(mx, sy, rw, ph2, ph2 / 2, WHITE_A(14)); gfx_ring(mx, sy, rw, ph2, ph2 / 2, 1, WHITE_A(28));
+      text_draw(rtStr, mx + rw / 2, sy + (ph2 - text_line_height(19)) / 2, 19, 700, WHITE_A(230), 0, 0, ALIGN_CENTER);
+      mx += rw + 10;
+    }
+    if (genStr[0]) {
+      float gw = fminf(text_width(genStr, 19, 600, 0) + 24, 340);
+      gfx_rrect(mx, sy, gw, ph2, ph2 / 2, WHITE_A(10)); gfx_ring(mx, sy, gw, ph2, ph2 / 2, 1, WHITE_A(22));
+      text_draw(genStr, mx + gw / 2, sy + (ph2 - text_line_height(19)) / 2, 19, 600, WHITE_A(205), 0, gw - 20, ALIGN_CENTER);
+      mx += gw + 10;
+    }
+    { int stg = tmdb_stingers(P.type, P.id);
+      if (stg > 0 && mx + 120 < x + W - pad) {
+        const char *sl = stg == 3 ? T("Mid & Post-credits scenes") : stg == 2 ? T("Post-credits scene") : T("Mid-credits scene");
+        float sw = fminf(18 + 8 + text_width(sl, 18, 800, 0) + 26, (x + W - pad) - mx);
+        gfx_rrect(mx, sy, sw, ph2, ph2 / 2, RGBA(245, 185, 40, 34)); gfx_ring(mx, sy, sw, ph2, ph2 / 2, 1.2f, RGBA(248, 200, 62, 145));
+        icon_draw("star", mx + 10, sy + ph2 / 2 - 9, 18, RGB(0xfb, 0xc7, 0x3b));
+        text_draw(sl, mx + 32, sy + (ph2 - text_line_height(18)) / 2, 18, 800, RGB(0xfd, 0xd8, 0x62), 0, sw - 40, ALIGN_LEFT);
+        mx += sw + 10;
+      } }
+    { const char *aw = P.meta ? js_str(P.meta, "awards", "") : "";
+      if (aw && *aw && strcmp(aw, "N/A") && mx + 120 < x + W - pad) {
+        float maxAw = (x + W - pad) - mx;
+        float awW = fminf(text_width(aw, 18, 700, 0) + 34, maxAw);
+        gfx_rrect(mx, sy, awW, ph2, ph2 / 2, RGBA(245, 197, 24, 24)); gfx_ring(mx, sy, awW, ph2, ph2 / 2, 1.1f, RGBA(245, 197, 24, 110));
+        text_draw(aw, mx + 16, sy + (ph2 - text_line_height(18)) / 2, 18, 700, RGB(0xf8, 0xd5, 0x52), 0, awW - 28, ALIGN_LEFT);
+      } }
+    const char *ov = NULL;
+    if (P.videos && P.vid[0]) {
+      const cJSON *v; cJSON_ArrayForEach(v, P.videos) {
+        if (!strcmp(js_str(v, "id", ""), P.vid)) { const char *o = js_str(v, "overview", js_str(v, "description", "")); if (o && *o) ov = o; break; }
+      }
+    }
+    if ((!ov || !*ov) && P.meta) ov = js_str(P.meta, "description", js_str(P.meta, "overview", ""));
+    float ovY = sy + ((rating[0] || rtStr[0] || genStr[0]) ? 44 : 4);
+    if (ov && *ov) text_draw_wrapped(ov, x + pad, ovY, W - 2 * pad, 2, 22, 500, WHITE_A(220), 0, ALIGN_LEFT, 30);
+    else text_draw(T("No description available"), x + pad, ovY, 22, 500, WHITE_A(140), 0, W - 2 * pad, ALIGN_LEFT);
+
+    /* Cast & Crew strip */
+    int nc = 0;
+    { const Credit *c = NULL; int n = P.id[0] ? credits_get(P.type, P.id, &c) : 0;
+      if (n > 0 && c) {
+        for (int i = 0; i < n && nc < 12; i++) {
+          if (!c[i].name[0]) continue;
+          int dup = 0; for (int j = 0; j < nc && !dup; j++) dup = !strcmp(xrCNames[j], c[i].name);
+          if (dup) continue;
+          snprintf(xrCNames[nc], 96, "%s", c[i].name);
+          if (c[i].role[0]) snprintf(xrCRoles[nc], 96, "%s", c[i].role);
+          else snprintf(xrCRoles[nc], 96, "%s", c[i].kind == CRED_DIRECTOR ? T("Director") : c[i].kind == CRED_WRITER ? T("Writer") : "");
+          snprintf(xrCImgs[nc], 300, "%s", c[i].img); xrCKinds[nc] = c[i].kind; xrCTids[nc] = c[i].tid; nc++;
+        }
+      } else if (n < 0) { nc = -1; }
+      else if (P.meta) {
+        const cJSON *dr = js_arr(P.meta, "director"), *e;
+        if (dr) cJSON_ArrayForEach(e, dr) { if (nc >= 1 || !cJSON_IsString(e) || !e->valuestring[0]) continue; snprintf(xrCNames[nc], 96, "%s", e->valuestring); snprintf(xrCRoles[nc], 96, "%s", T("Director")); xrCImgs[nc][0] = 0; xrCKinds[nc] = CRED_DIRECTOR; xrCTids[nc] = 0; nc++; }
+        const cJSON *ca = js_arr(P.meta, "cast");
+        if (ca) cJSON_ArrayForEach(e, ca) { if (nc >= 12 || !cJSON_IsString(e) || !e->valuestring[0]) continue; snprintf(xrCNames[nc], 96, "%s", e->valuestring); xrCRoles[nc][0] = 0; xrCImgs[nc][0] = 0; xrCKinds[nc] = CRED_CAST; xrCTids[nc] = 0; nc++; }
+      } }
+    P.xrayN = nc > 0 ? nc : 0;
+    if (P.xrayN > 0 && P.xrayIdx >= P.xrayN) P.xrayIdx = P.xrayN - 1;
+    float cy0 = divY + 134;
+    static UMemo xCastU; const char *chd = um_upper(&xCastU, T("Cast"));
+    text_draw(chd, x + pad, cy0, 19, 800, ACC2, 1.8f, 300, ALIGN_LEFT);
+    if (nc > 0) {
+      char cnt[12]; snprintf(cnt, sizeof cnt, "%d", nc);
+      float cw2 = text_width(cnt, 17, 800, 0) + 18, ch2 = 25, bx2 = x + pad + text_width(chd, 19, 800, 1.8f) + 12;
+      gfx_rrect(bx2, cy0 - 2, cw2, ch2, ch2 / 2, col_alpha(ACC, 0.28f)); gfx_ring(bx2, cy0 - 2, cw2, ch2, ch2 / 2, 1, col_alpha(ACC2, 0.58f));
+      text_draw(cnt, bx2 + cw2 / 2, cy0 - 2 + (ch2 - text_line_height(17)) / 2, 17, 800, ACC2, 0, 0, ALIGN_CENTER);
+      text_draw(T("Press OK for filmography"), x + W - pad, cy0, 18, 600, WHITE_A(145), 0, 0, ALIGN_RIGHT);
+    }
+    float rowY = cy0 + 36, cardW = 216, cardH = 226, gap = 16, vw = W - 2 * pad;
+    XRZ.cardY = rowY; XRZ.cardW = cardW; XRZ.cardH = cardH;
+    if (nc < 0) {
+      float sx = x + W / 2, sy2 = rowY + cardH / 2;
+      gfx_ring(sx - 18, sy2 - 18, 36, 36, 18, 3, WHITE_A(48));
+      float ph = clock_ph(0.9) * 6.2832f; for (int q = 0; q <= 10; q++) { float an = ph - 2.356f + 1.5708f * q / 10; gfx_circle(sx + cosf(an) * 16.5f, sy2 + sinf(an) * 16.5f, 2, ACC2); }
+    } else if (nc == 0) {
+      text_draw(T("No cast information available"), x + pad, rowY + 32, 22, 500, WHITE_A(145), 0, vw, ALIGN_LEFT);
+    } else {
+      float totW = nc * (cardW + gap) - gap;
+      float want = P.xrayIdx * (cardW + gap) - (vw - cardW) / 2;
+      if (want > totW - vw) want = totW - vw; if (want < 0) want = 0;
+      mo_to(&P.xrayX, want, .24f, C_OUT, 0);
+      gfx_clip_push(x + pad, rowY - 6, vw, cardH + 18);
+      XRZ.n = nc < 12 ? nc : 12;
+      for (int i = 0; i < nc; i++) {
+        float cx2 = x + pad + i * (cardW + gap) - P.xrayX.v;
+        if (i < 12) XRZ.cardX[i] = cx2;
+        if (cx2 + cardW < x + pad || cx2 > x + pad + vw) continue;
+        int foc = P.mode == 8 && P.xrayZone == 0 && i == P.xrayIdx;
+        gfx_rrect(cx2, rowY, cardW, cardH, 22, foc ? WHITE_A(30) : WHITE_A(10));
+        if (foc) gfx_rrect_v(cx2, rowY, cardW, cardH, 22, WHITE_A(18), WHITE_A(0));
+        gfx_ring(cx2, rowY, cardW, cardH, 22, foc ? 1.8f : 1, foc ? col_alpha(ACC2, 0.85f) : WHITE_A(22));
+        if (foc) gfx_rrect(cx2 + cardW * 0.25f, rowY + cardH + 4, cardW * 0.5f, 4, 2, ACC2);
+        float d = 112, px2 = cx2 + (cardW - d) / 2, py2 = rowY + 18;
+        GLuint tex = xrCImgs[i][0] ? img_get_shaped(xrCImgs[i], (int)d, (int)d, (int)(d / 2), 2) : 0;
+        if (tex) ph_picture(tex, px2, py2, d, d, d / 2, WHITE_A(255));
+        else {
+          gfx_circle(px2 + d / 2, py2 + d / 2, d / 2, col_alpha(ACC, foc ? 0.34f : 0.22f));
+          char ini[4]; xray_initials_tv(xrCNames[i], ini, sizeof ini);
+          text_draw(ini, px2 + d / 2, py2 + d / 2 - text_line_height(32) / 2.0f, 32, 800, ACC2, 0, 0, ALIGN_CENTER);
+        }
+        gfx_ring(px2, py2, d, d, d / 2, foc ? 2 : 1.2f, foc ? col_alpha(ACC2, 0.85f) : WHITE_A(44));
+        text_draw(xrCNames[i], cx2 + cardW / 2, py2 + d + 14, 21, foc ? 800 : 700, WHITE_A(252), 0, cardW - 22, ALIGN_CENTER);
+        if (xrCRoles[i][0]) text_draw(xrCRoles[i], cx2 + cardW / 2, py2 + d + 14 + text_line_height(21) + 4, 18, 600, xrCKinds[i] != 0 ? ACC2 : WHITE_A(foc ? 205 : 160), 0, cardW - 22, ALIGN_CENTER);
+      }
+      if (P.xrayX.v > 4) gfx_rrect_h(x + pad, rowY - 4, 48, cardH + 10, 0, RGBA(14, 12, 22, 210), RGBA(14, 12, 22, 0));
+      if (totW - P.xrayX.v > vw + 4) gfx_rrect_h(x + pad + vw - 48, rowY - 4, 48, cardH + 10, 0, RGBA(14, 12, 22, 0), RGBA(14, 12, 22, 210));
+      gfx_clip_pop();
+    }
+  }
+  /* ---- TAB 1: Interactive Scenes, Chapters & Subtitle Quote Search ---- */
+  else if (P.xrayTab == 1) {
+    xrSN = 0; xrSCur = -1; double nowT = video_time();
+    if (xrQuoteQ[0] && P.ncues > 0) {
+      int nq = player_sub_search(xrQuoteQ, 32, xrSTimes, xrSNames);
+      if (nq > 0) { xrSN = nq; for (int i = 0; i < xrSN; i++) xrSKinds[i] = 2; }
+    } else {
+    { unsigned h = 2166136261u; const char *s = P.vid[0] ? P.vid : P.id; for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+      char bk[32]; snprintf(bk, sizeof bk, "bm_%08x", h); double bt = atof(store_get(bk, "0"));
+      if (bt > 1 && xrSN < 32) { xrSTimes[xrSN] = bt; snprintf(xrSNames[xrSN], 96, "%s", T("Scene bookmark")); xrSKinds[xrSN] = 2; xrSN++; } }
+    if (P.nchap >= 2) {
+      int kc = chap_at(nowT);
+      for (int i = 0; i < P.nchap && xrSN < 32; i++) {
+        char nb[96]; const char *cn = chap_name(i, nb, sizeof nb);
+        xrSTimes[xrSN] = P.chap[i].s; snprintf(xrSNames[xrSN], 96, "%s", cn); xrSKinds[xrSN] = 0;
+        if (i == kc) xrSCur = xrSN;
+        xrSN++;
+      }
+    } else {
+      if (P.recap.has && xrSN < 32) { xrSTimes[xrSN] = P.recap.s; snprintf(xrSNames[xrSN], 96, "%s", T("Recap")); xrSKinds[xrSN] = 1; if (nowT >= P.recap.s && nowT <= P.recap.e) xrSCur = xrSN; xrSN++; }
+      if (P.intro.has && xrSN < 32) { xrSTimes[xrSN] = P.intro.s; snprintf(xrSNames[xrSN], 96, "%s", T("Intro")); xrSKinds[xrSN] = 1; if (nowT >= P.intro.s && nowT <= P.intro.e) xrSCur = xrSN; xrSN++; }
+      if (P.outro.has && xrSN < 32) { xrSTimes[xrSN] = P.outro.s; snprintf(xrSNames[xrSN], 96, "%s", T("Credits")); xrSKinds[xrSN] = 1; if (nowT >= P.outro.s) xrSCur = xrSN; xrSN++; }
+    }
+    }
+    if (xrSN > 0 && P.xrayIdx >= xrSN) P.xrayIdx = xrSN - 1;
+    float cy0 = divY + 26;
+    static UMemo xScU; const char *shd = xrQuoteQ[0] ? xrQuoteQ : um_upper(&xScU, T("Chapters & Scenes"));
+    text_draw(shd, x + pad, cy0, 19, 800, ACC2, 1.8f, 520, ALIGN_LEFT);
+    if (P.ncues > 0) key_hint(x + W - pad, cy0 + 10, K_YELLOW, xrQuoteQ[0] ? T("Search another quote") : T("Search subtitle quotes"), WHITE_A(210), 1);
+    else if (xrSN > 0) text_draw(T("Press OK to jump"), x + W - pad, cy0, 18, 600, WHITE_A(145), 0, 0, ALIGN_RIGHT);
+    float rowY = cy0 + 46, cardW = 300, cardH = 190, gap = 18, vw = W - 2 * pad; /* (room for the playing tag under a two-line name) */
+    XRZ.cardY = rowY; XRZ.cardW = cardW; XRZ.cardH = cardH;
+    if (xrSN == 0) {
+      text_draw(T("No chapters or bookmarks found for this stream"), x + pad, rowY + 40, 23, 500, WHITE_A(155), 0, vw, ALIGN_LEFT);
+    } else {
+      float totW = xrSN * (cardW + gap) - gap;
+      float want = P.xrayIdx * (cardW + gap) - (vw - cardW) / 2;
+      if (want > totW - vw) want = totW - vw; if (want < 0) want = 0;
+      mo_to(&P.xrayX, want, .24f, C_OUT, 0);
+      gfx_clip_push(x + pad, rowY - 6, vw, cardH + 18);
+      XRZ.n = xrSN < 16 ? xrSN : 16;
+      for (int i = 0; i < xrSN; i++) {
+        float cx2 = x + pad + i * (cardW + gap) - P.xrayX.v;
+        if (i < 16) XRZ.cardX[i] = cx2;
+        if (cx2 + cardW < x + pad || cx2 > x + pad + vw) continue;
+        int foc = P.mode == 8 && P.xrayZone == 0 && i == P.xrayIdx, on = i == xrSCur;
+        gfx_rrect(cx2, rowY, cardW, cardH, 22, foc ? WHITE_A(30) : on ? col_alpha(ACC, 0.22f) : WHITE_A(10));
+        if (foc || on) gfx_rrect_v(cx2, rowY, cardW, cardH, 22, WHITE_A(16), WHITE_A(0));
+        gfx_ring(cx2, rowY, cardW, cardH, 22, (foc || on) ? 1.8f : 1, foc ? col_alpha(ACC2, 0.90f) : on ? col_alpha(ACC2, 0.65f) : WHITE_A(22));
+        if (foc) gfx_rrect(cx2 + cardW * 0.25f, rowY + cardH + 4, cardW * 0.5f, 4, 2, ACC2);
+        char ft[24]; fmt_time(xrSTimes[i], ft, sizeof ft);
+        float tw3 = text_width(ft, 20, 800, 0.4f) + 24, th3 = 34;
+        gfx_rrect(cx2 + 20, rowY + 20, tw3, th3, th3 / 2, on ? ACC : col_alpha(ACC, 0.24f));
+        text_draw(ft, cx2 + 20 + tw3 / 2, rowY + 20 + (th3 - text_line_height(20)) / 2, 20, 800, on ? ACC_FG : ACC2, 0.4f, 0, ALIGN_CENTER);
+        if (on) { /* the tag inside the card's own width, on its bottom edge: a long "Playing" never runs over the card beside it */
+          const char *now = playing_tag(NULL); int tpx = 18;
+          while (tpx > 13 && text_width(now, tpx, 800, 1) > cardW - 44) tpx--;
+          float bandH = text_line_height(tpx) + 12, bandY = rowY + cardH - bandH - 10;
+          gfx_rrect(cx2 + 10, bandY, cardW - 20, bandH, bandH / 2, col_alpha(ACC, 0.32f));
+          gfx_ring(cx2 + 10, bandY, cardW - 20, bandH, bandH / 2, 1, col_alpha(ACC2, 0.7f));
+          text_draw(now, cx2 + cardW / 2, bandY + (bandH - text_line_height(tpx)) / 2, tpx, 800, ACC2, 0.8f, cardW - 32, ALIGN_CENTER);
+        }
+        text_draw_wrapped(xrSNames[i], cx2 + 20, rowY + 74, cardW - 40, 2, 24, foc || on ? 800 : 700, WHITE_A(250), 0, ALIGN_LEFT, 32);
+      }
+      if (P.xrayX.v > 4) gfx_rrect_h(x + pad, rowY - 4, 48, cardH + 10, 0, RGBA(14, 12, 22, 210), RGBA(14, 12, 22, 0));
+      if (totW - P.xrayX.v > vw + 4) gfx_rrect_h(x + pad + vw - 48, rowY - 4, 48, cardH + 10, 0, RGBA(14, 12, 22, 0), RGBA(14, 12, 22, 210));
+      gfx_clip_pop();
+    }
+  }
+  /* ---- TAB 3: Parents guide (IMDb's votes, the reasons and how much of each) ---- */
+  else if (P.xrayTab == 3) {
+    ParGuide *g = &P.pg.g;
+    float sy = divY + 16, ph2 = 38;
+    int age = g->n ? g->age : P.pg.certAge; if (age < 0) age = 0;
+    char ag[40]; if (age > 0) snprintf(ag, sizeof ag, "%d+", age); else snprintf(ag, sizeof ag, "%s", T("All ages"));
+    float aw = text_width(ag, 25, 800, 0) + 30;
+    gfx_rrect(x + pad, sy, aw, ph2, ph2 / 2, acc_a(0.35f)); gfx_ring(x + pad, sy, aw, ph2, ph2 / 2, 1.2f, col_alpha(ACC2, 0.7f));
+    text_draw(ag, x + pad + aw / 2, sy + (ph2 - text_line_height(25)) / 2, 25, 800, WHITE_A(255), 0, 0, ALIGN_CENTER);
+    float mx = x + pad + aw + 10;
+    if (P.pg.cert[0]) { float cw2 = text_width(P.pg.cert, 19, 700, 0) + 24; gfx_rrect(mx, sy, cw2, ph2, ph2 / 2, WHITE_A(14)); gfx_ring(mx, sy, cw2, ph2, ph2 / 2, 1, WHITE_A(28)); text_draw(P.pg.cert, mx + cw2 / 2, sy + (ph2 - text_line_height(19)) / 2, 19, 700, WHITE_A(230), 0, 0, ALIGN_CENTER); mx += cw2 + 10; }
+    if (g->votes > 0) { char n[16], vb[64]; snprintf(n, sizeof n, "%d", g->votes); snprintf(vb, sizeof vb, "%s", T1("Based on {n} votes", "n", n)); text_draw(vb, mx, sy + (ph2 - text_line_height(19)) / 2, 19, 500, WHITE_A(180), 0, 0, ALIGN_LEFT); }
+    if (age > 0) { const char *ex = T("Community guide, IMDb votes"); text_draw(ex, x + W - pad, sy + (ph2 - text_line_height(18)) / 2, 18, 500, WHITE_A(140), 0, 0, ALIGN_RIGHT); }
+    float rowY = sy + 62, cardW = 276, cardH = 330, gap = (W - 2 * pad - PG_CATS * cardW) / (PG_CATS - 1);
+    XRZ.cardY = rowY; XRZ.cardW = cardW; XRZ.cardH = cardH; XRZ.n = 0;
+    if (!P.pg.guideIn && P.pg.asked) {
+      float cx2 = x + W / 2, cy2 = rowY + cardH / 2;
+      gfx_ring(cx2 - 18, cy2 - 18, 36, 36, 18, 3, WHITE_A(48));
+      float ph = clock_ph(0.9) * 6.2832f; for (int q = 0; q <= 10; q++) { float an = ph - 2.356f + 1.5708f * q / 10; gfx_circle(cx2 + cosf(an) * 16.5f, cy2 + sinf(an) * 16.5f, 2, ACC2); }
+    } else if (!g->n) {
+      text_draw(T("No parents guide votes yet"), x + pad, rowY + 40, 23, 500, WHITE_A(160), 0, W - 2 * pad, ALIGN_LEFT);
+      if (P.pg.desc[0]) text_draw(P.pg.desc, x + pad, rowY + 76, 20, 500, WHITE_A(135), 0, W - 2 * pad, ALIGN_LEFT);
+    } else {
+      for (int i = 0; i < PG_CATS && i < g->n; i++) {
+        ParCat *pc = &g->c[i];
+        float cx2 = x + pad + i * (cardW + gap), cy2 = rowY;
+        int foc = P.mode == 8 && P.xrayZone == 0 && i == P.xrayIdx; uint32_t col = pg_col(pc->lvl);
+        XRZ.cardX[i] = cx2; XRZ.n = i + 1;
+        gfx_rrect(cx2, cy2, cardW, cardH, 22, WHITE_A(foc ? 26 : 10));
+        if (foc) gfx_rrect_v(cx2, cy2, cardW, cardH, 22, WHITE_A(16), WHITE_A(0));
+        gfx_ring(cx2, cy2, cardW, cardH, 22, foc ? 1.8f : 1, foc ? col_alpha(col, 0.9f) : WHITE_A(24));
+        if (foc) gfx_rrect(cx2 + cardW * 0.25f, cy2 + cardH + 4, cardW * 0.5f, 4, 2, col);
+        if (pc->lvl > 0) gfx_rrect(cx2 + 18, cy2 + 18, cardW - 36, 4, 2, col_alpha(col, 0.9f));
+        text_draw_wrapped(parental_cat_name(pc->cat), cx2 + 18, cy2 + (pc->lvl > 0 ? 32 : 18), cardW - 36, 2, 22, 700, WHITE_A(250), 0, ALIGN_LEFT, 28);
+        if (pc->total > 0) {
+          const char *lv = parental_level_name(pc->lvl); float lw = text_width(lv, 18, 700, 0) + 20;
+          gfx_rrect(cx2 + 18, cy2 + 90, lw, 30, 15, col_alpha(col, pc->lvl > 0 ? 0.26f : 0.12f)); gfx_ring(cx2 + 18, cy2 + 90, lw, 30, 15, 1, col_alpha(col, pc->lvl > 0 ? 0.7f : 0.3f));
+          text_draw(lv, cx2 + 18 + lw / 2, cy2 + 90 + (30 - text_line_height(18)) / 2, 18, 700, pc->lvl > 0 ? col : WHITE_A(190), 0, 0, ALIGN_CENTER);
+          pg_meter(cx2 + 18, cy2 + 130, cardW - 36, pc->lvl, pc->score, col);
+          char sb[64]; snprintf(sb, sizeof sb, "%.1f/10", pc->score);
+          text_draw(sb, cx2 + 18, cy2 + 146, 16, 700, WHITE_A(190), 0, 0, ALIGN_LEFT);
+          int pct = pc->total > 0 ? (int)(100.0f * pc->votes[pc->lvl] / pc->total + 0.5f) : 0;
+          snprintf(sb, sizeof sb, "%d%%", pct); text_draw(sb, cx2 + cardW - 18, cy2 + 146, 16, 600, WHITE_A(145), 0, 0, ALIGN_RIGHT);
+          float ey = cy2 + 174;
+          int shown = 0;
+          for (int e = 0; e < pc->nex && shown < 2 && ey < cy2 + cardH - 26; e++) {
+            if (pc->ex[e].spoiler && !(P.pg.reveal & (1u << i))) { if (e == 0) { gfx_rrect(cx2 + 18, ey, cardW - 36, 28, 14, WHITE_A(16)); text_draw(T("Spoiler · OK to show"), cx2 + 18 + 12, ey + (28 - text_line_height(16)) / 2, 16, 600, WHITE_A(150), 0, 0, ALIGN_LEFT); ey += 34; } continue; }
+            int nl = text_draw_wrapped(pc->ex[e].t, cx2 + 18, ey, cardW - 36, 2, 17, 500, WHITE_A(205), 0, ALIGN_LEFT, 23);
+            ey += nl * 23 + 8; shown++;
+          }
+          if (!pc->nex) text_draw(T("No examples yet"), cx2 + 18, cy2 + 174, 17, 500, WHITE_A(120), 0, cardW - 36, ALIGN_LEFT);
+        } else {
+          text_draw(T("No votes yet"), cx2 + 18, cy2 + 96, 19, 500, WHITE_A(130), 0, cardW - 36, ALIGN_LEFT);
+        }
+      }
+    }
+  }
+  /* ---- TAB 2: Structured Liquid-Glass Stream Diagnostics ---- */
+  else {
+    float gY = divY + 26, cw = (W - 2 * pad - 20) / 2, ch = 176;
+    char lV[160] = "", lA[160] = "", lS[160] = "", lN[160] = "";
+    { char hdr[32] = "", fp[24] = ""; video_hdr(hdr, sizeof hdr); double fps = video_fps(); if (fps > 0) snprintf(fp, sizeof fp, " · %.3g fps", fps);
+      const char *am = !strcmp(P.aspect, "fill") ? T("Fill the screen") : !strcmp(P.aspect, "zoom") ? T("Zoom") : T("Original");
+      snprintf(lV, sizeof lV, "%dx%d%s%s%s\n%s", video_width(), video_height(), fp, hdr[0] && strcmp(hdr, "none") ? " · " : "", hdr[0] && strcmp(hdr, "none") ? hdr : "", am); }
+    { VidTrack a[16]; int na = aud_list(a, 16); const VidTrack *c = P.curAud >= 0 && P.curAud < na ? &a[P.curAud] : NULL;
+      char chs[24] = ""; if (c && c->channels > 0) snprintf(chs, sizeof chs, " · %d ch", c->channels);
+      int dms = (int)lround(P.audDelay * 1000.0);
+      snprintf(lA, sizeof lA, "%s%s\n%s: %+d ms", c && c->codec[0] ? c->codec : (P.dts.conv ? "DTS \xe2\x86\x92 AC3" : T("Active")), chs, T("Audio delay"), dms); }
+    { const char *sl = T("Off"); for (int i = 0; i < P.nchip; i++) if (P.chip[i].icon && !strcmp(P.chip[i].icon, "p_cc")) { sl = P.chip[i].t; break; }
+      snprintf(lS, sizeof lS, "%s\n%s: %+.2f s", sl, T("Subtitle delay"), P.subDelay); }
+    { double buf = video_buffered_end() - video_time(); if (buf < 0) buf = 0;
+      snprintf(lN, sizeof lN, "%s%s%s\n+%.0f s %s%s%s", P.saddon[0] ? P.saddon : (P.isP2p ? "P2P" : "HTTP"), P.sizeTxt[0] ? " · " : "", P.sizeTxt, buf, T("buffered"), P.isP2p && P.p2pLine[0] ? " · " : "", P.isP2p && P.p2pLine[0] ? P.p2pLine : ""); }
+    const char *cTit[4] = { T("Video"), T("Audio"), T("Subtitles"), T("Network & Buffer") };
+    const char *cIcn[4] = { "p_asp", "p_spk", "p_cc", "p_src" };
+    const char *cVal[4] = { lV, lA, lS, lN };
+    for (int i = 0; i < 4; i++) {
+      float cx2 = x + pad + (i % 2) * (cw + 20), cy2 = gY + (i / 2) * (ch + 18);
+      gfx_rrect(cx2, cy2, cw, ch, 22, WHITE_A(10));
+      gfx_rrect_v(cx2, cy2, cw, ch, 22, WHITE_A(10), WHITE_A(0));
+      gfx_ring(cx2, cy2, cw, ch, 22, 1.2f, WHITE_A(24));
+      gfx_circle(cx2 + 38, cy2 + 40, 20, col_alpha(ACC, 0.22f));
+      gfx_ring(cx2 + 18, cy2 + 20, 40, 40, 20, 1, col_alpha(ACC2, 0.50f));
+      icon_draw(cIcn[i], cx2 + 27, cy2 + 29, 22, ACC2);
+      text_draw(cTit[i], cx2 + 70, cy2 + 40 - text_line_height(21) / 2.0f, 21, 800, ACC2, 1.0f, cw - 90, ALIGN_LEFT);
+      gfx_rect(cx2 + 22, cy2 + 72, cw - 44, 1, WHITE_A(16));
+      text_draw_wrapped(cVal[i], cx2 + 24, cy2 + 88, cw - 48, 3, 23, 600, WHITE_A(240), 0, ALIGN_LEFT, 32);
+      /* #6 Live OpenGL Buffer & Stability Sparkline Graph inside Network & Buffer card */
+      if (i == 3) {
+        static float bHist[24]; static int bHead; static double bAt;
+        double tn = now_(), bCur = video_buffered_end() - video_time(); if (bCur < 0) bCur = 0;
+        if (tn - bAt >= 0.45) { bAt = tn; bHist[bHead] = (float)bCur; bHead = (bHead + 1) % 24; }
+        float bPeak = 10.0f; for (int q = 0; q < 24; q++) if (bHist[q] > bPeak) bPeak = bHist[q];
+        float gx = cx2 + cw - 24 - 24 * 8, gy = cy2 + 22, gh = 34;
+        for (int q = 0; q < 24; q++) {
+          float v = bHist[(bHead + q) % 24];
+          float bh = fmaxf(4.0f, fminf(gh, gh * v / bPeak));
+          uint32_t bc = v >= 8.0f ? RGB(0x22, 0xc5, 0x5e) : v >= 2.5f ? RGB(0xf5, 0x9e, 0x0b) : RGB(0xef, 0x44, 0x44);
+          gfx_rrect(gx + q * 8, gy + gh - bh, 5, bh, 2.5f, col_alpha(bc, 0.85f));
+        }
+      }
+    }
+  }
+  gfx_offset_pop(); gfx_opacity_pop();
+  if (xrQuoteOn) {
+    float kw = 980, kh = 390, kx = (SB_W - kw) / 2, ky = SB_H - kh - 44;
+    gfx_shadow(kx, ky + 12, kw, kh, 26, 36, BLACK_A(170));
+    gfx_rrect(kx, ky, kw, kh, 26, RGBA(14, 13, 22, 248));
+    gfx_ring(kx, ky, kw, kh, 26, 1.5f, col_alpha(ACC2, 0.72f));
+    char ql[120]; snprintf(ql, sizeof ql, "%s: %s", T("Search subtitle quotes"), xrQuoteQ[0] ? xrQuoteQ : "\xe2\x80\xa6");
+    text_draw(ql, kx + 28, ky + 20, 24, 700, WHITE_A(245), 0, kw - 56, ALIGN_LEFT);
+    osk_draw(&xrOsk, kx + 24, ky + 66, kw - 48);
+  }
 }

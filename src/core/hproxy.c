@@ -133,7 +133,7 @@ static double mono_s(void);
    line has 14 and the film needs 12): the next stretch read as three pieces on three connections at once, put in the
    ring in order; three at most */
 #define LANES 3
-#define LANE_BELOW (2 << 20) /* bytes a second one connection brings, below which reading on takes LANES at once */
+#define LANE_BELOW (6 << 20) /* (#147: bytes/s below which reading on uses LANES at once — 48 Mbit/s so 20 Mbit/s single-conn debrid lines parallelize for 4K DV/DTS) */
 typedef struct { char url[4096]; NetRange *net; long long size; unsigned char *ring; long long start; int len; volatile int *stop; int contig, cap; double rate; NetRange *lane[LANES]; int lanesSaid; pthread_t warm[LANES]; int warmOn[LANES]; } Reader; /* warm: a lane's connection opened (TLS and all) as the conversion opens, before it is needed */ /* cap: the ring's size; rate: bytes a second the last reading-on request came at */
 static int ring_put(Reader *r, long long at, const unsigned char *b, int n) { /* appends at = start + len */
   for (int i = 0; i < n; ) { int o = (int)((at + i) % r->cap), k = n - i < r->cap - o ? n - i : r->cap - o; memcpy(r->ring + o, b + i, k); i += k; }
@@ -168,15 +168,15 @@ static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
   if (!(pos >= r->start && pos < r->start + r->len)) {
     long long end = r->start + r->len, at = pos;
     if (r->len && pos >= end && pos - end < (1 << 20)) at = end; else { r->start = pos; r->len = 0; } /* a short hop forward reads through */
-    int want = 512 << 10; /* a seek's first look: a small one */
-    if (r->contig > 2) { int top = WANT_MAX < r->cap / 2 ? WANT_MAX : r->cap / 2; double w = r->rate; want = w < WANT_MIN ? WANT_MIN : w > top ? top : (int)w; if (want < WANT_MIN) want = WANT_MIN; } /* reading on: about a second of what the line brings */
+    int want = 1 << 20; /* (#147: 1 MiB seek read instead of 512 KiB, and ramp on contig >= 1 to cut post-seek round-trips) */
+    if (r->contig >= 1) { int top = WANT_MAX < r->cap / 2 ? WANT_MAX : r->cap / 2; double w = r->rate; want = w < WANT_MIN ? WANT_MIN : w > top ? top : (int)w; if (want < WANT_MIN) want = WANT_MIN; } /* reading on: about a second of what the line brings */
     static int oneLane = -1; if (oneLane < 0) oneLane = getenv("SB_DTS_ONE_LANE") != NULL; /* (development: one connection, as before, to compare) */
-    if (!oneLane && r->contig > 2 && r->rate > 0 && r->rate < LANE_BELOW && !(r->stop && *r->stop) && lanes_read(r, at)) goto got; /* (a slow connection: several at once) */
+    if (!oneLane && r->contig >= 1 && r->rate > 0 && r->rate < LANE_BELOW && !(r->stop && *r->stop) && lanes_read(r, at)) goto got; /* (a slow connection: several at once) */
     for (int tries = 0;; tries++) {
       if (r->stop && *r->stop) return -1;
       unsigned char *b = NULL; long g = 0; long long total = -1; int st = 0;
       double t0 = mono_s(); int e = net_range_get(r->net, r->url, at, want, &b, &g, &total, &st, 15000); double dt = mono_s() - t0;
-      if (g > 0 && r->contig > 2 && dt > 0.05) r->rate = (double)g / dt; /* (what this one came at: the next one's size) */
+      if (g > 0 && r->contig >= 1 && dt > 0.05) r->rate = (double)g / dt; /* (what this one came at: the next one's size) */
       if (total > 0) r->size = total;
       if (g > 0) { ring_put(r, at, b, (int)g); free(b); break; }
       free(b);

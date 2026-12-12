@@ -33,8 +33,11 @@ void plat_pre_init(const char *appId) {
   if (!getenv("XDG_RUNTIME_DIR")) setenv("XDG_RUNTIME_DIR", "/tmp/xdg", 1);
   SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_BACK, "true");
   SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_EXIT, "true");
+  SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"); /* (#173: let tvpower ss_answer be the sole screensaver authority) */
   char *base = SDL_GetBasePath(); /* from /proc/self/exe: inside the jail, the jail's own path to the app */
-  snprintf(assetDir, sizeof assetDir, "%sassets", base ? base : "./");
+  const char *bp = base ? base : "./";
+  const char *bsep = (bp[0] && bp[strlen(bp) - 1] == '/') ? "" : "/"; /* (#176: newer SDL-webOS may omit trailing slash) */
+  snprintf(assetDir, sizeof assetDir, "%s%sassets", bp, bsep);
   /* the app's writable folder, kept across updates where the install allows it. The first that takes a file:
      - the one a rooted TV has always used (the app runs as root there): its data stays;
      - developer mode (ares-install, jailed as a plain user): LG's jail mounts /media/developer read-write and
@@ -46,7 +49,7 @@ void plat_pre_init(const char *appId) {
   snprintf(cands[nc++], 1024, "/media/developer/apps/usr/palm/data/%s", appId);
   snprintf(cands[nc++], 1024, "/media/developer/.%s", appId);
   snprintf(cands[nc++], 1024, "/media/internal/.%s", appId);
-  if (base) snprintf(cands[nc++], 1024, "%sdata", base);
+  if (base) snprintf(cands[nc++], 1024, "%s%sdata", bp, bsep);
   snprintf(cands[nc++], 1024, "/tmp/%s", appId);
   if (base) SDL_free(base);
   dataDir[0] = 0; char skipped[600] = ""; size_t sk = 0;
@@ -64,7 +67,31 @@ void plat_pre_init(const char *appId) {
   if (r) { r = strchr(r + 15, '"'); if (r) { r++; size_t k = 0; while (*r && *r != '"' && k + 1 < sizeof rel) rel[k++] = *r++; rel[k] = 0; } }
   snprintf(devName, sizeof devName, "LG webOS %s", rel);
 }
-void plat_post_window(SDL_Window *w) { (void)w; }
+/* (#168: receive relaunch parameters from webOS SAM while the app is already running) */
+static void on_relaunch_msg(const char *p, void *ud) {
+  (void)ud; if (!p || !*p) return;
+  cJSON *j = cJSON_Parse(p); if (!j) return;
+  const cJSON *ev = cJSON_GetObjectItemCaseSensitive(j, "event");
+  const cJSON *params = cJSON_GetObjectItemCaseSensitive(j, "parameters");
+  if ((cJSON_IsString(ev) && ev->valuestring && !strcmp(ev->valuestring, "relaunch")) || cJSON_IsObject(params)) {
+    char *raw = params ? cJSON_PrintUnformatted(params) : cJSON_PrintUnformatted(j);
+    if (raw) {
+      fprintf(stderr, "[life] webOS relaunch params: %.200s\n", raw);
+      extern void app_launch_params(const char *json);
+      app_launch_params(raw);
+      free(raw);
+    }
+  }
+  cJSON_Delete(j);
+}
+void plat_post_window(SDL_Window *w) {
+  (void)w;
+  static int subbed;
+  if (!subbed) {
+    subbed = 1;
+    plat_luna_subscribe_app("luna://com.webos.applicationManager/registerNativeApp", "{\"subscribe\":true}", on_relaunch_msg, NULL);
+  }
+}
 const char *plat_asset_dir(void) { return assetDir; }
 const char *plat_data_dir(void) { return dataDir; }
 void plat_window_size(int *w, int *h, Uint32 *flags) { *w = 1920; *h = 1080; *flags = SDL_WINDOW_OPENGL; /* measured on a 43LK5900 (webOS 4.4): with SDL_WINDOW_FULLSCREEN the compositor hands back a 1280x720 surface; without it, 1920x1080 */
@@ -74,7 +101,7 @@ void plat_window_size(int *w, int *h, Uint32 *flags) { *w = 1920; *h = 1080; *fl
   { int major = 0; const char *v = strstr(devName, "webOS "); if (v) major = atoi(v + 6); if (major > 0 && major < 4) { *flags |= SDL_WINDOW_FULLSCREEN; fprintf(stderr, "[start] webOS %d: a full-screen window\n", major); } }
   const char *v = getenv("SB_WIN"); if (v) { int a, b, f; if (sscanf(v, "%dx%d:%d", &a, &b, &f) == 3) { *w = a; *h = b; *flags = SDL_WINDOW_OPENGL | (f & 1 ? SDL_WINDOW_FULLSCREEN : 0) | (f & 2 ? SDL_WINDOW_ALLOW_HIGHDPI : 0) | (f & 4 ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0); } } /* SB_WIN=3840x2160:2 to try other surface requests */ }
 int plat_map_key(const SDL_KeyboardEvent *e) {
-  switch (e->keysym.scancode) {
+  switch ((int)e->keysym.scancode) {
     case SDL_WEBOS_SCANCODE_BACK: return K_BACK;
     case SDL_WEBOS_SCANCODE_RED: return K_RED; case SDL_WEBOS_SCANCODE_GREEN: return K_GREEN;
     case SDL_WEBOS_SCANCODE_YELLOW: return K_YELLOW; case SDL_WEBOS_SCANCODE_BLUE: return K_BLUE;

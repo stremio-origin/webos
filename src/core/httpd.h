@@ -33,4 +33,10 @@ void httpd_set_key_handler(int (*fn)(const char *key));
 void httpd_set_trakt_handler(int (*fn)(const char *key));
 /* the torrent server page's Save (core/p2p.c): 1 = an address it takes ("" clears it) */
 void httpd_set_ts_handler(int (*fn)(const char *key));
+/* (#12: backup & restore settings via the phone page "/backup") */
+void httpd_set_backup_snapshot(const char *json);
+int  httpd_take_restore(char **outJson);
+/* Cloud settings sync setup via phone QR page "/sync" (Google Drive / GitHub Gist / Cloudflare) */
+void httpd_set_sync_cur(const char *url, const char *code);
+int  httpd_take_sync_cfg(char *url, size_t uc, char *code, size_t cc);
 #endif

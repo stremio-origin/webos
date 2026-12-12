@@ -7,7 +7,7 @@
 #ifndef SB_PSTUDIO_H
 #define SB_PSTUDIO_H
 #include "core/app.h"
-enum { PSTUDIO_SUBS, PSTUDIO_SEEK, PSTUDIO_PICTURE, PSTUDIO_NEXT, PSTUDIO_SKIP, PSTUDIO_APPLY };
+enum { PSTUDIO_SUBS, PSTUDIO_SUBFX, PSTUDIO_NIGHT, PSTUDIO_SEEK, PSTUDIO_PICTURE, PSTUDIO_NEXT, PSTUDIO_SKIP, PSTUDIO_APPLY };
 #define PSTUDIO_ROW "Player Studio"          /* its row in Settings (Player look, Subtitles) */
 #define PSTUDIO_ROW_DS "See each change on a film as you make it"
 extern Screen pstudioScreen;

@@ -154,4 +154,19 @@ int  sb_disc_types(char (*out)[16], int max);
 int  sb_disc_cats(const char *type, CatalogDef *out, char (*addon)[64], int max);
 int  sb_disc_cat_genres(const CatalogDef *d, char (*out)[48], int max, int *required);
 void sb_disc_with_genre(CatalogDef *d, const char *genre);
+
+/* ---- addon health monitor & automatic circuit breaker ---- */
+typedef struct { int avgMs, fails, lastStatus, pausedSec; } AddonHealth;
+void sb_addon_health_record(const char *name, int ok, int ms, int httpStatus);
+int  sb_addon_health_paused(const char *name);
+int  sb_addon_health_get(const char *name, AddonHealth *out);
+void sb_addon_health_reset(void);
+
+/* ---- quick season management ---- */
+void lib_season_watched(const char *id, const cJSON *videos, int season, int *outWatched, int *outTotal);
+void lib_set_season_watched(const Item *show, const cJSON *videos, int season, int on);
+
+/* ---- profile watch statistics ---- */
+typedef struct { int movies, episodes, totalMin, libTotal; } WatchStats;
+void sb_watch_stats(WatchStats *out);
 #endif
