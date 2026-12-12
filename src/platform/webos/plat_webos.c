@@ -3,9 +3,15 @@
    it). Remote keys arrive as scancodes defined by the TV's SDL. */
 #include "platform/plat.h"
 #include "core/keys.h"
+#include "core/app_paths.h"
 #include "core/applog.h"
 #include "cJSON.h"
+#ifdef SB_BUNDLED_SDL
+#define WEBOS_KEY(key) SDL_SCANCODE_WEBOS_##key
+#else
 #include <SDL2/SDL_webOS.h>
+#define WEBOS_KEY(key) SDL_WEBOS_SCANCODE_##key
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,7 +40,7 @@ void plat_pre_init(const char *appId) {
   SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_BACK, "true");
   SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_EXIT, "true");
   char *base = SDL_GetBasePath(); /* from /proc/self/exe: inside the jail, the jail's own path to the app */
-  snprintf(assetDir, sizeof assetDir, "%sassets", base ? base : "./");
+  app_path(assetDir, sizeof assetDir, base ? base : ".", "assets");
   /* the app's writable folder, kept across updates where the install allows it. The first that takes a file:
      - the one a rooted TV has always used (the app runs as root there): its data stays;
      - developer mode (ares-install, jailed as a plain user): LG's jail mounts /media/developer read-write and
@@ -46,7 +52,10 @@ void plat_pre_init(const char *appId) {
   snprintf(cands[nc++], 1024, "/media/developer/apps/usr/palm/data/%s", appId);
   snprintf(cands[nc++], 1024, "/media/developer/.%s", appId);
   snprintf(cands[nc++], 1024, "/media/internal/.%s", appId);
-  if (base) snprintf(cands[nc++], 1024, "%sdata", base);
+  if (base) {
+    app_path(cands[nc], sizeof cands[nc], base, "data");
+    if (cands[nc][0]) nc++;
+  }
   snprintf(cands[nc++], 1024, "/tmp/%s", appId);
   if (base) SDL_free(base);
   dataDir[0] = 0; char skipped[600] = ""; size_t sk = 0;
@@ -74,13 +83,13 @@ void plat_window_size(int *w, int *h, Uint32 *flags) { *w = 1920; *h = 1080; *fl
   { int major = 0; const char *v = strstr(devName, "webOS "); if (v) major = atoi(v + 6); if (major > 0 && major < 4) { *flags |= SDL_WINDOW_FULLSCREEN; fprintf(stderr, "[start] webOS %d: a full-screen window\n", major); } }
   const char *v = getenv("SB_WIN"); if (v) { int a, b, f; if (sscanf(v, "%dx%d:%d", &a, &b, &f) == 3) { *w = a; *h = b; *flags = SDL_WINDOW_OPENGL | (f & 1 ? SDL_WINDOW_FULLSCREEN : 0) | (f & 2 ? SDL_WINDOW_ALLOW_HIGHDPI : 0) | (f & 4 ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0); } } /* SB_WIN=3840x2160:2 to try other surface requests */ }
 int plat_map_key(const SDL_KeyboardEvent *e) {
-  switch (e->keysym.scancode) {
-    case SDL_WEBOS_SCANCODE_BACK: return K_BACK;
-    case SDL_WEBOS_SCANCODE_RED: return K_RED; case SDL_WEBOS_SCANCODE_GREEN: return K_GREEN;
-    case SDL_WEBOS_SCANCODE_YELLOW: return K_YELLOW; case SDL_WEBOS_SCANCODE_BLUE: return K_BLUE;
-    case SDL_WEBOS_SCANCODE_CH_UP: return K_CH_UP; case SDL_WEBOS_SCANCODE_CH_DOWN: return K_CH_DOWN;
-    case SDL_WEBOS_SCANCODE_CURSOR_SHOW: return K_CURSOR_SHOW; case SDL_WEBOS_SCANCODE_CURSOR_HIDE: return K_CURSOR_HIDE;
-    case SDL_WEBOS_SCANCODE_EXIT: return K_EXIT;
+  switch ((int)e->keysym.scancode) {
+    case WEBOS_KEY(BACK): return K_BACK;
+    case WEBOS_KEY(RED): return K_RED; case WEBOS_KEY(GREEN): return K_GREEN;
+    case WEBOS_KEY(YELLOW): return K_YELLOW; case WEBOS_KEY(BLUE): return K_BLUE;
+    case WEBOS_KEY(CH_UP): return K_CH_UP; case WEBOS_KEY(CH_DOWN): return K_CH_DOWN;
+    case WEBOS_KEY(CURSOR_SHOW): return K_CURSOR_SHOW; case WEBOS_KEY(CURSOR_HIDE): return K_CURSOR_HIDE;
+    case WEBOS_KEY(EXIT): return K_EXIT;
     case 483: case SDL_SCANCODE_MENU: return K_INFO; /* (LG's Info key: the code between Back and the pointer's; a key not known here is named in the log below) */
     /* media keys come through SDL's Linux table: Play (web 415, KEY_PLAY) and the single play/pause key (10252,
        KEY_PLAYPAUSE) both arrive as AUDIOPLAY and cannot be told apart, so it toggles (Play on a paused film plays,

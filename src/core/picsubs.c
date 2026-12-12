@@ -11,7 +11,7 @@
    (picsubs_failed); the decoder's input was fuzzed (tests/picsubs). */
 #include "core/picsubs.h"
 #include "core/sbdts.h"
-#include <SDL2/SDL.h>
+#include "core/app_paths.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -22,13 +22,7 @@
 /* ---- the library ---- */
 static const sbd_sub_api *api; static volatile int apiKnown;
 static void load_once(void) {
-  char *base = SDL_GetBasePath(), p[1200];
-#ifdef __APPLE__
-  snprintf(p, sizeof p, "%slibsbdts.dylib", base ? base : "");
-#else
-  snprintf(p, sizeof p, "%slibsbdts.so", base ? base : "");
-#endif
-  SDL_free(base); void *h = NULL; const sbd_sub_api *(*get)(void) = NULL;
+  char p[1200]; app_library_path(p, sizeof p, SB_DTS_LIB); void *h = NULL; const sbd_sub_api *(*get)(void) = NULL;
 #ifdef __ANDROID__
   { static const char *const L[] = { "libsbprev.so", "libsbdts.so" }; /* (the first that has the decoders: a phone's previews library may, Android TV's converter does) */
     for (int i = 0; i < 2 && !get; i++) { void *x = dlopen(L[i], RTLD_NOW | RTLD_LOCAL); if (!x) continue; get = (const sbd_sub_api *(*)(void))dlsym(x, "sbd_sub_get"); if (get) h = x; else dlclose(x); } }

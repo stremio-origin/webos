@@ -29,7 +29,16 @@ case "$TARGET" in
     CXX="$ZIG c++ -target arm-linux-gnueabi.2.12 -mcpu=cortex_a9 -mfloat-abi=softfp"
     AR="$ZIG ar"
     TFLAGS="-DSB_WEBOS=1 -D_FILE_OFFSET_BITS=64 -idirafter $SDK/usr/include"   # after the compiler's own libc headers: the SDK's old glibc headers must not mix with them
-    LIBS="$SDK/usr/lib/libSDL2.so $SDK/usr/lib/libGLESv2.so $SDK/usr/lib/libz.so -ldl -lpthread -lm"
+    SDL_LIB="$SDK/usr/lib/libSDL2.so"
+    if [ -n "${WEBOS_SDL:-}" ]; then
+      # Use matching event headers and prefer the packaged SDL over webOS's LD_LIBRARY_PATH.
+      test -f "$WEBOS_SDL/include/SDL2/SDL.h" || { echo "Missing SDL headers in $WEBOS_SDL/include"; exit 1; }
+      TFLAGS="$TFLAGS -DSB_BUNDLED_SDL=1 -I$WEBOS_SDL/include"
+      cp -L "$WEBOS_SDL/lib/libSDL2-2.0.so.0" "$B/libSDL2-webos.so"
+      patchelf --set-soname libSDL2-webos.so "$B/libSDL2-webos.so"
+      SDL_LIB="$B/libSDL2-webos.so -Wl,-rpath,\$ORIGIN/lib"
+    fi
+    LIBS="$SDL_LIB $SDK/usr/lib/libGLESv2.so $SDK/usr/lib/libz.so -ldl -lpthread -lm"
     PLAT=webos ;;
   *) echo "unknown target $TARGET"; exit 1;;
 esac
@@ -128,7 +137,11 @@ fi
 # ---- the app -------------------------------------------------------------------------------
 echo "== app ($TARGET)"
 OBJS=()
-STAMP="$B/obj/.appid"; if [ "$(cat "$STAMP" 2>/dev/null)" != "$APPID" ]; then rm -f "$B"/obj/*.o; echo "$APPID" > "$STAMP"; fi
+STAMP="$B/obj/.appid"
+if [ "$(cat "$STAMP" 2>/dev/null)" != "$APPID:$TFLAGS" ]; then
+  rm -f "$B"/obj/*.o
+  echo "$APPID:$TFLAGS" > "$STAMP"
+fi
 for f in "$TP"/crypto/*.c; do   # SHA-256, AES, GCM, PBKDF2 (log sharing): small, built beside the app rather than into libtp.a
   o="$B/tp/crypto_$(basename "${f%.c}").o"; if [ ! -f "$o" ] || [ "$f" -nt "$o" ]; then $CC -w $OPT -I$TP/crypto -c "$f" -o "$o"; fi; OBJS+=("$o")
 done

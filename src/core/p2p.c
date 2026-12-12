@@ -8,7 +8,7 @@
 #include "core/net.h"
 #include "core/httpd.h"
 #include "cJSON.h"
-#include <SDL2/SDL.h>
+#include "core/app_paths.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -96,16 +96,9 @@ static struct { char ih[41]; uint64_t size, lastBytes; double lastT, rate, dur, 
 
 static double now_s(void) { return SDL_GetTicks() / 1000.0; }
 static double idle_limit(void) { const char *e = getenv("SB_P2PIDLE"); return e ? atof(e) : 300; } /* SB_P2PIDLE=5: development, stop cycles */
-static void lib_path(char *p, size_t cap) { char *base = SDL_GetBasePath();
-#ifdef __APPLE__
-  snprintf(p, cap, "%slibsbengine.dylib", base ? base : "");
-#else
-  snprintf(p, cap, "%slibsbengine.so", base ? base : "");
-#endif
-  SDL_free(base); }
 static int load(void) {
   if (E) return 1; if (loadTried) return 0; loadTried = 1;
-  char p[1200]; lib_path(p, sizeof p);
+  char p[1200]; app_library_path(p, sizeof p, SB_ENGINE_LIB);
   void *h = dlopen(p, RTLD_NOW | RTLD_LOCAL);
   if (!h) { fprintf(stderr, "[p2p] no engine library: %s\n", dlerror()); return 0; }
   const sbe_api *(*get)(void) = (const sbe_api *(*)(void))dlsym(h, "sbe_get");
@@ -113,7 +106,7 @@ static int load(void) {
   E = get(); fprintf(stderr, "[p2p] engine %s\n", E->version());
   return 1;
 }
-int p2p_available(void) { if (E || p2p_server_set()) return 1; char p[1200]; lib_path(p, sizeof p); return access(p, R_OK) == 0; }
+int p2p_available(void) { if (E || p2p_server_set()) return 1; char p[1200]; app_library_path(p, sizeof p, SB_ENGINE_LIB); return access(p, R_OK) == 0; }
 
 static void rm_tree(const char *dir) {
   DIR *d = opendir(dir); if (!d) return; struct dirent *e; char p[1400];

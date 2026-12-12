@@ -10,7 +10,7 @@
 #include "core/sbdts.h"
 #include "platform/plat.h"
 #include "core/store.h"
-#include <SDL2/SDL.h>
+#include "core/app_paths.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -47,13 +47,7 @@ static long peak_kb(void) { struct rusage u; getrusage(RUSAGE_SELF, &u);
    can't see it half done); its own load for the sound converter is a separate one, dlopen counts them; never closed */
 static const sbd_prev_api *loaded;
 static void load_once(void) {
-  char *base = SDL_GetBasePath(), p[1200];
-#ifdef __APPLE__
-  snprintf(p, sizeof p, "%slibsbdts.dylib", base ? base : "");
-#else
-  snprintf(p, sizeof p, "%slibsbdts.so", base ? base : "");
-#endif
-  SDL_free(base);
+  char p[1200]; app_library_path(p, sizeof p, SB_DTS_LIB);
   void *h = NULL;
 #ifdef __ANDROID__
   h = dlopen("libsbprev.so", RTLD_NOW | RTLD_LOCAL); /* (a phone: a preview-only decoder, by name from the app's own libraries; else the converter's) */
