@@ -292,8 +292,8 @@ static void build(void) {
   usb_row();
   /* the subtitle languages, beside the audio one (how subtitles look: Player Studio) */
   set_s(&audS[1], "subsLang", "Default subtitles", "Chosen by itself when a film starts", LANG_OPTS, NLANGOPTS, "eng");
-  { static const Opt SM[] = { { "all", "All subtitles" }, { "forced", "Forced only" } }; /* (PR #50: forced tracks are the lines in another language and the signs) */
-    set_s(&audS[2], "subsMode", "Subtitle preference", "Forced only: just the lines in another language and the signs, from a forced track", SM, 2, "all"); }
+  { static const Opt SM[] = { { "smart", "Smart (Forced on matching audio)" }, { "all", "All subtitles" }, { "forced", "Forced only" } }; /* (smart: forced when audio matches subtitle language, full otherwise; strict priority File -> Addons -> OpenSubtitles) */
+    set_s(&audS[2], "subsMode", "Subtitle preference", "Smart picks forced subtitles when audio matches your language, and full subtitles otherwise (File → Addons → OpenSubtitles)", SM, 3, "smart"); }
   /* a subtitle height kept as one of the old six steps carries over to the % the player and its studio use */
   if (!store_get("subsPosPct", "")[0]) { static const int OLD[6] = { 3, 8, 13, 18, 23, 28 }; int i = atoi(store_get("subsPosition", "1")); char b[8]; snprintf(b, sizeof b, "%d", OLD[i < 0 || i > 5 ? 1 : i]); store_set("subsPosPct", b); }
   /* the audio language: Original (the film's own track, as it starts) first and by default, then a language, picked by
