@@ -387,3 +387,73 @@ const char *tmdb_orig_lang(const char *imdbId) {
   char p[96]; snprintf(p, sizeof p, "/find/%s?external_source=imdb_id", id); snprintf(OL[k].id, sizeof OL[k].id, "%s", id); OL[k].busy = 1;
   if (!tmdb_request(p, on_orig, (void *)(intptr_t)k)) { OL[k].busy = 0; return ""; } /* (no key: nothing to know it from) */
   return NULL; }
+
+/* ---- Post-credit scene detection (TMDB keywords: duringcreditsstinger = 1, aftercreditsstinger = 2) ---- */
+static struct { char id[24], type[12]; int busy; double failAt; } ST[8];
+static int st_get(const char *id, int *out) {
+  const char *l = store_get("stingers", ""); size_t n = strlen(id);
+  for (const char *p = l; (p = strstr(p, id)); p += n)
+    if ((p == l || p[-1] == ' ') && p[n] == ':') { *out = atoi(p + n + 1); return 1; }
+  return 0;
+}
+static void st_put(const char *id, int mask) {
+  int cur = 0; if (st_get(id, &cur)) return;
+  const char *l = store_get("stingers", ""); static char b[8192];
+  snprintf(b, sizeof b, "%s%s%s:%d", l, *l ? " " : "", id, mask & 3);
+  int words = 1; for (const char *p = b; *p; p++) words += (*p == ' ');
+  char *q = b; while (words > 300 && (q = strchr(q, ' '))) { q++; words--; }
+  store_set("stingers", q ? q : b);
+}
+static void on_st_kw(int st, const unsigned char *b, size_t n, void *ud) {
+  (void)n; int k = (int)(intptr_t)ud; cJSON *j = st == 200 ? net_json(b) : NULL;
+  if (k >= 0 && k < 8 && ST[k].busy) {
+    ST[k].busy = 0;
+    if (j) {
+      int mask = 0;
+      const cJSON *arr = js_arr(j, "keywords"); if (!arr) arr = js_arr(j, "results"); /* movie -> keywords, tv -> results */
+      const cJSON *kw;
+      cJSON_ArrayForEach(kw, arr) {
+        int kid = (int)js_num(kw, "id", 0); const char *nm = js_str(kw, "name", "");
+        if (kid == 179431 || !strcasecmp(nm, "duringcreditsstinger")) mask |= 1;
+        if (kid == 179430 || !strcasecmp(nm, "aftercreditsstinger")) mask |= 2;
+      }
+      st_put(ST[k].id, mask); ST[k].failAt = 0;
+      if (mask) fprintf(stderr, "[tmdb] %s: post-credit scenes mask=%d\n", ST[k].id, mask);
+    } else ST[k].failAt = app_now();
+  }
+  net_json_free(j);
+}
+static void on_st_find(int st, const unsigned char *b, size_t n, void *ud) {
+  (void)n; int k = (int)(intptr_t)ud; cJSON *j = st == 200 ? net_json(b) : NULL;
+  if (k >= 0 && k < 8 && ST[k].busy) {
+    const cJSON *mv = j ? cJSON_GetArrayItem(js_arr(j, "movie_results"), 0) : NULL;
+    const cJSON *tv = j ? cJSON_GetArrayItem(js_arr(j, "tv_results"), 0) : NULL;
+    const char *kind = !strcmp(ST[k].type, "series") ? (tv ? "tv" : mv ? "movie" : "") : (mv ? "movie" : tv ? "tv" : "");
+    int tid = *kind ? (int)js_num(!strcmp(kind, "tv") ? tv : mv, "id", 0) : 0;
+    if (tid > 0) {
+      char p[96]; snprintf(p, sizeof p, "/%s/%d/keywords", kind, tid);
+      if (!tmdb_request(p, on_st_kw, (void *)(intptr_t)k)) { ST[k].busy = 0; ST[k].failAt = app_now(); }
+    } else {
+      ST[k].busy = 0; if (j) { st_put(ST[k].id, 0); ST[k].failAt = 0; } else ST[k].failAt = app_now();
+    }
+  }
+  net_json_free(j);
+}
+int tmdb_stingers(const char *type, const char *imdbId) {
+  if (!imdbId || strncmp(imdbId, "tt", 2)) return 0;
+  char id[24]; snprintf(id, sizeof id, "%.*s", (int)strcspn(imdbId, ":"), imdbId);
+  int mask = 0; if (st_get(id, &mask)) return mask;
+  double now = app_now();
+  for (int i = 0; i < 8; i++) if (!strcmp(ST[i].id, id)) {
+    if (ST[i].busy) return -1;
+    if (ST[i].failAt > 0 && now - ST[i].failAt < 60.0) return 0; /* transient error cooldown: never spam per frame */
+  }
+  int k = -1; for (int i = 0; i < 8; i++) if (!ST[i].busy && (!ST[i].failAt || now - ST[i].failAt >= 60.0)) { k = i; break; }
+  if (k < 0) return -1;
+  snprintf(ST[k].id, sizeof ST[k].id, "%s", id);
+  snprintf(ST[k].type, sizeof ST[k].type, "%s", type && !strcmp(type, "series") ? "series" : "movie");
+  ST[k].busy = 1; ST[k].failAt = 0;
+  char p[96]; snprintf(p, sizeof p, "/find/%s?external_source=imdb_id", id);
+  if (!tmdb_request(p, on_st_find, (void *)(intptr_t)k)) { ST[k].busy = 0; ST[k].failAt = now; return 0; }
+  return -1;
+}

@@ -1801,6 +1801,7 @@ static void check_prompt(void) {
     double ncd = next_countdown_sec();
     if (P.next.has && ncd > 0 && strcmp(store_get("bingeWatch", "true"), "false") && strcmp(store_get("enableNextVideo", "true"), "false")) {
       if (binge_limit_hit()) { toast(T("Still watching? Press OK for next episode"), 3500, NULL); }
+      else if (tmdb_stingers(P.type, P.id) > 0) { /* #2 Post-Credit Scene Alert: hold auto-advance so extra scene is not skipped */ }
       else { P.prompt.autoN = 1; P.prompt.t0 = now_(); P.prompt.adur = ncd; } } }
   P.prompt.idx = P.prompt.nbtn ? P.prompt.nbtn - 1 : 0;
   if (want && big && P.mode == 0) P.mode = 3; /* the credits card takes the focus */
@@ -1991,7 +1992,7 @@ static int src_on(const Stream *s) { char info[700]; sb_stream_info(s, info, siz
 /* the best fit for this TV among everything that came (the same pick as Play's) */
 static void src_best(void) { const Stream *all[600]; int gi[600], ii[600], n = 0;
   for (int g = 0; g < P.srcs.ng; g++) for (int i = 0; i < P.srcs.g[g].n && n < 600; i++) if (P.srcs.g[g].items[i].url[0]) { all[n] = &P.srcs.g[g].items[i]; gi[n] = g; ii[n] = i; n++; }
-  P.srcs.bg = P.srcs.bi = -1; if (!n) return; BestRate br; const Stream *b = best_pick(all, n, best_dur(P.meta, P.type), NULL, -1, &br);
+  P.srcs.bg = P.srcs.bi = -1; if (!n) return; BestRate br; best_set_show_ctx(!strcmp(P.type, "series") ? P.id : NULL); const Stream *b = best_pick(all, n, best_dur(P.meta, P.type), NULL, -1, &br); best_set_show_ctx(NULL);
   for (int k = 0; k < n; k++) if (all[k] == b) { P.srcs.bg = gi[k]; P.srcs.bi = ii[k]; break; } }
 static void on_src_part(StreamGroup *g, int gi, void *ud) { (void)gi; int k = P.open ? src_find((unsigned)(uintptr_t)ud) : -1; if (k < 0) { free(g->items); return; } /* a list for a tray since closed: dropped */
   free(P.srcs.g[k].items); free(P.srcs.g[k].f); P.srcs.g[k].items = g->items; P.srcs.g[k].n = g->n; P.srcs.g[k].nf = 0; P.srcs.g[k].f = calloc(g->n ? g->n : 1, sizeof(BestFacts)); /* the list is ours now; its streams are read a few a frame (src_tick) */
@@ -2894,6 +2895,7 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   if ((s->hdrs[0] || s->rhdrs[0]) && !strncmp(s->url, "http", 4)) { hproxy_url(s->url, s->hdrs, s->rhdrs, P.url, sizeof P.url); fprintf(stderr, "[player] the stream wants its own headers: through %s\n", P.url); } /* every request for it carries them */
   char info[700]; sb_stream_info(s, info, sizeof info); snprintf(P.sname, sizeof P.sname, "%s", info); snprintf(P.saddon, sizeof P.saddon, "%s", s->addon);
   if (!P.isTrailer && strcmp(P.type, "other")) sb_remember_stream(P.id, P.vid, s); /* the torrent itself, resolved again next time */
+  if (!P.isTrailer && !strcmp(P.type, "series")) best_show_remember(P.id, s); /* #4 Binge Release Affinity */
   if (!strncmp(P.url, "ytid:", 5)) { /* a YouTube video: found as the trailers are, behind the title art */
     P.resolving = 1; set_status(""); p2pTok++; P.ytTok = trailer_find(NULL, P.url + 5, 0, on_yt, (void *)(uintptr_t)p2pTok); return; }
   if (!strncmp(P.url, "p2p://", 6)) { /* the engine finds the peers and the file while the title art shows how it goes */
@@ -4103,6 +4105,32 @@ static void draw_osd(void) {
         x -= 16; } }
     if (pr->k == 3) { float top = PG.card ? PG.prY[0] : H - pb - ui_pill_height(1); marks_capsule(W - rm, top - 16); } /* the marks over the buttons (or the next-up card), right edges in line */
     gfx_offset_pop(); gfx_opacity_pop(); }
+  /* #2 Post-Credit Scene Alert: warm lookup once live; show glowing gold Liquid Glass pill at credits / final 12% */
+  if (P.live && !P.isTrailer && P.id[0]) {
+    int stg = tmdb_stingers(P.type, P.id);
+    double d0 = dur(), t0 = video_time();
+    int nearEnd = (P.prompt.k == 3) || (d0 > 300.0 && t0 >= d0 * 0.88 && t0 < d0 - 1.0);
+    static Mo stgA; mo_to(&stgA, (stg > 0 && nearEnd) ? 1.0f : 0.0f, 0.32f, C_OUT, 0); mo_tick(&stgA, app_dt());
+    if (stg > 0 && stgA.v > 0.01f) {
+      const char *stLbl = stg == 3 ? T("Mid & Post-credits scenes") : stg == 2 ? T("Post-credits scene") : T("Mid-credits scene");
+      const char *stSub = T("Stay watching — extra scene ahead");
+      float sw = fmaxf(text_width(stLbl, 24, 800, 0), text_width(stSub, 19, 500, 0)) + 88.0f;
+      if (sw < 340.0f) sw = 340.0f;
+      float sh = 78.0f;
+      float rm2 = 72.0f + 40.0f * fminf(1.0f, fmaxf(0.0f, (440.0f - P.prB.v) / 336.0f));
+      float sy = (P.prA.v > 0.05f && pr->k == 3) ? ((PG.card ? PG.prY[0] : H - P.prB.v - ui_pill_height(1)) - 104.0f - sh) : (P.barA.v > 0.05f ? barTop - 26.0f - sh : H - 96.0f - sh);
+      float sx = W - rm2 - sw;
+      gfx_opacity_push(stgA.v);
+      gfx_shadow(sx, sy + 8, sw, sh, 22, 30, RGBA(245, 178, 42, 68));
+      lglass_shell(sx, sy, sw, sh, 22, RGBA(26, 20, 12, 224), 1.0f);
+      gfx_ring(sx, sy, sw, sh, 22, 1.8f, RGBA(251, 191, 36, 205));
+      gfx_circle(sx + 34, sy + sh * 0.5f, 16, RGBA(251, 191, 36, 48));
+      text_draw("\xe2\x98\x85", sx + 34, sy + sh * 0.5f - text_line_height(24) * 0.5f - 1, 24, 800, RGB(251, 191, 36), 0, 0, ALIGN_CENTER);
+      text_draw(stLbl, sx + 62, sy + 14, 24, 800, RGB(254, 240, 180), 0, sw - 78, ALIGN_LEFT);
+      text_draw(stSub, sx + 62, sy + 44, 19, 500, WHITE_A(210), 0, sw - 78, ALIGN_LEFT);
+      gfx_opacity_pop();
+    }
+  }
   dly_draw(); pos_draw(); xray_draw(); if (P.mode != 6) live_card_draw(); if (hub_player_mode()) hub_draw(); /* (the hub opened from Home is the page's: never drawn again over the picture) */ lglass_light(0);
 }
 /* a credits button as the phone draws it: the one with the focus solid white with dark words, the other glass; the
@@ -5205,6 +5233,15 @@ static void xray_draw(void) {
       text_draw(genStr, mx + gw / 2, sy + (ph2 - text_line_height(19)) / 2, 19, 600, WHITE_A(205), 0, gw - 20, ALIGN_CENTER);
       mx += gw + 10;
     }
+    { int stg = tmdb_stingers(P.type, P.id);
+      if (stg > 0 && mx + 120 < x + W - pad) {
+        const char *sl = stg == 3 ? T("Mid & Post-credits scenes") : stg == 2 ? T("Post-credits scene") : T("Mid-credits scene");
+        float sw = fminf(18 + 8 + text_width(sl, 18, 800, 0) + 26, (x + W - pad) - mx);
+        gfx_rrect(mx, sy, sw, ph2, ph2 / 2, RGBA(245, 185, 40, 34)); gfx_ring(mx, sy, sw, ph2, ph2 / 2, 1.2f, RGBA(248, 200, 62, 145));
+        icon_draw("star", mx + 10, sy + ph2 / 2 - 9, 18, RGB(0xfb, 0xc7, 0x3b));
+        text_draw(sl, mx + 32, sy + (ph2 - text_line_height(18)) / 2, 18, 800, RGB(0xfd, 0xd8, 0x62), 0, sw - 40, ALIGN_LEFT);
+        mx += sw + 10;
+      } }
     { const char *aw = P.meta ? js_str(P.meta, "awards", "") : "";
       if (aw && *aw && strcmp(aw, "N/A") && mx + 120 < x + W - pad) {
         float maxAw = (x + W - pad) - mx;

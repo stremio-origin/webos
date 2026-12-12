@@ -439,5 +439,15 @@
   "not encrypted (update server)": "nincs titkosítva (frissítsd a szervert)",
   "{n}d ago": "{n} napja",
   "{n}h ago": "{n} órája",
-  "{n}m ago": "{n} perce"
+  "{n}m ago": "{n} perce",
+  "Mid & Post-credits scenes": "Stáblista közbeni és utáni jelenetek",
+  "Post-credits scene": "Stáblista utáni jelenet",
+  "Mid-credits scene": "Stáblista közbeni jelenet",
+  "Stay watching — extra scene ahead": "Ne kapcsold ki — extra jelenet jön",
+  "Same release": "Azonos kiadás",
+  "This week": "Ezen a héten",
+  "Next week": "Jövő héten",
+  "Just aired": "Most jelent meg",
+  "In {n}d": "{n} nap múlva",
+  "Next 14 days": "Következő 14 nap"
 }

@@ -148,7 +148,7 @@ static void rebuild(void) {
   }
   /* best stream on: the pick for this TV right after the resume row */
   if (best_on() && S.filter == -1 && n) { const Stream *list[MAXITEMS]; int m = 0; for (int i = 0; i < n; i++) if (S.kind[i] == R_PLAIN) list[m++] = S.items[i];
-    BestRate r; const Stream *b = m ? best_pick(list, m, best_dur(sb_meta_cached(S.type, S.id), S.type), NULL, -1, &r) : NULL;
+    BestRate r; best_set_show_ctx(!strcmp(S.type, "series") ? S.id : NULL); const Stream *b = m ? best_pick(list, m, best_dur(sb_meta_cached(S.type, S.id), S.type), NULL, -1, &r) : NULL; best_set_show_ctx(NULL);
     if (b) { int at = S.kind[0] == R_RESUME ? 1 : 0; memmove(S.items + at + 1, S.items + at, (n - at) * sizeof *S.items); memmove(S.itemGroup + at + 1, S.itemGroup + at, (n - at) * sizeof *S.itemGroup);
       memmove(S.kind + at + 1, S.kind + at, (n - at) * sizeof *S.kind); memmove(S.langMatch + at + 1, S.langMatch + at, (n - at) * sizeof *S.langMatch);
       memmove(S.langBadge + at + 1, S.langBadge + at, (n - at) * sizeof *S.langBadge); memmove(nw + at + 1, nw + at, (n - at) * sizeof *nw);
@@ -513,6 +513,8 @@ static void draw(void) {
         int pref = (S.langMatch[i] & BEST_LM_PREF) != 0;
         px += tv_spec_pill(px, ty, maxX, S.langBadge[i], f ? fBg : pref ? RGBA(34, 198, 138, 62) : WHITE_A(22), f ? fBd : pref ? RGBA(68, 232, 168, 175) : WHITE_A(50), f ? ACC_FG : pref ? RGB(0x6c, 0xf5, 0xc2) : WHITE_A(225));
       }
+      if (!strcmp(S.type, "series") && S.kind[i] != R_RESUME && best_show_affinity(S.id, st) >= 200)
+        px += tv_spec_pill(px, ty, maxX, T("Same release"), f ? fBg : RGBA(56, 189, 248, 52), f ? fBd : RGBA(125, 211, 252, 165), f ? ACC_FG : RGB(0x7d, 0xd3, 0xfc));
       if (best_stream_cached(st)) px += tv_spec_pill(px, ty, maxX, "\xe2\x9a\xa1", f ? fBg : RGBA(34, 198, 138, 36), f ? fBd : RGBA(76, 238, 176, 125), f ? ACC_FG : WHITE_A(245));
       else if (st->p2p) px += tv_spec_pill(px, ty, maxX, "P2P", f ? fBg : acc_a(0.32f), f ? fBd : acc_a(0.62f), f ? ACC_FG : ACC3);
       if (szStr[0]) text_draw(szStr, x0 + LW - 24 + nx, ty + (30 - text_line_height(22)) / 2, 22, 800, f ? ACC_FG : WHITE_A(238), 0, szW, ALIGN_RIGHT);

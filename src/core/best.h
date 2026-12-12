@@ -85,6 +85,11 @@ int  best_lang_match(const Stream *s, char *badge, size_t cap);
 int    best_stream_res(const Stream *s);     /* 2160, 1440, 1080, 720, 480, or 0 */
 int    best_stream_cached(const Stream *s);  /* 1 if direct HTTP or cached debrid (not P2P / uncached) */
 double best_stream_mb(const Stream *s);      /* parsed file size in MB (0 if unknown) */
+/* #4 Binge Release Affinity: remember per-show release group, addon, quality & audio match */
+void   best_parse_group(const Stream *s, char *out, size_t cap);
+void   best_show_remember(const char *showId, const Stream *s);
+int    best_show_affinity(const char *showId, const Stream *s);
+void   best_set_show_ctx(const char *showId);
 unsigned best_choose(const char *type, const char *vid, int durMin, BestStatusCb status, BestDoneCb done, void *ud);
 void best_choose_cancel(unsigned tok);
 void best_skip(const char *url);       /* a stream that failed to play: left out of the next choices (until the app restarts) */
