@@ -18,6 +18,7 @@ typedef struct {
   char videoId[SB_VID]; float progress, left; int cw;
   int ep; char epName[256];      /* an episode card on a title page: its menu offers the streams */
   int newEp; double airAt;       /* Continue Watching: new episodes out since it was watched; Upcoming: when it airs */
+  int anime, aliasMatch;
   int shape;                     /* the addon's posterShape: 0 poster (2:3), 1 landscape (16:9), 2 square (#116) */
 } Item;
 typedef struct { Item *items; int n; int total; /* total: the metas in the answer (a page may hold more than kept); -1: the source did not answer */ } ItemList;
@@ -25,7 +26,7 @@ typedef struct { Item *items; int n; int total; /* total: the metas in the answe
 /* url: the first page as asked (also the cache's name); path: the address before the extra part, extra: what the
    first page is asked with (a required property's first option, or none), skip: the catalog takes "skip" (pages) */
 #include "core/addons.h"
-typedef struct { char title[96], type[16], url[SB_ADDON_REQ + 256], key[48], path[SB_ADDON_REQ], extra[200], okey[16], q[SB_ADDON_Q]; int skip; } CatalogDef; /* key: stable (an installed catalog: h + a hash of addon id, type and catalog id); okey: its old position key (a<addon>_<catalog>), for layouts saved with it */
+typedef struct { char title[96], type[16], url[SB_ADDON_REQ + 256], key[48], path[SB_ADDON_REQ], extra[200], okey[16], q[SB_ADDON_Q]; int skip; char search[48]; } CatalogDef; /* key: stable (an installed catalog: h + a hash of addon id, type and catalog id); okey: its old position key (a<addon>_<catalog>), for layouts saved with it */
 
 int  sb_init(void);
 /* ---- account ---- */

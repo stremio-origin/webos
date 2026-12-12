@@ -2,6 +2,7 @@
 #include <pthread.h>
 #include "core/notify.h"
 #include "core/stremio.h"
+#include "core/search_match.h"
 #include "core/scrobble.h"
 #include "core/traktrows.h"
 #include "core/traktwatch.h"
@@ -285,13 +286,25 @@ void sb_fill_item(Item *it, const cJSON *m, const char *type) {
   copy_str(it->name, sizeof it->name, js_str(m, "name", "")); copy_str(it->poster, sizeof it->poster, js_str(m, "poster", "")); copy_str(it->background, sizeof it->background, js_str(m, "background", ""));
   copy_str(it->logo, sizeof it->logo, js_str(m, "logo", "")); copy_str(it->description, sizeof it->description, js_str(m, "description", ""));
   const char *ml = js_str(m, "metaLine", NULL); if (ml) copy_str(it->metaLine, sizeof it->metaLine, ml); else sb_meta_line(m, it->metaLine, sizeof it->metaLine); /* the cached slim list keeps it ready-made */
+  const cJSON *genre;
+  cJSON_ArrayForEach(genre, js_arr(m, "genres"))
+    if (cJSON_IsString(genre) && !strcasecmp(genre->valuestring, "Anime")) it->anime = 1;
   { const char *ps = js_str(m, "posterShape", ""); it->shape = !strcmp(ps, "landscape") ? 1 : !strcmp(ps, "square") ? 2 : 0; } /* (#116: the card's shape, as the addon asks) */
 }
 void itemlist_free(ItemList *l) { if (l) { free(l->items); free(l); } }
 void itemlist_clear(ItemList *l) { if (l) { free(l->items); l->items = NULL; l->n = 0; } } /* a list that lives in its owner */
-static ItemList *list_from_metas(const cJSON *metas, const char *type, int max) {
-  ItemList *l = calloc(1, sizeof *l); int n = cJSON_GetArraySize(metas); l->total = n; if (n > max) n = max; l->items = calloc(n ? n : 1, sizeof(Item));
-  const cJSON *m; cJSON_ArrayForEach(m, metas) { if (l->n >= n) break; sb_fill_item(&l->items[l->n], m, type); if (l->items[l->n].id[0]) l->n++; }
+static ItemList *list_from_metas(const cJSON *metas, const char *type, int max, const char *query) {
+  ItemList *l = calloc(1, sizeof *l); if (!l) return NULL; int n = cJSON_GetArraySize(metas); l->total = n; if (n > max) n = max; l->items = calloc(n ? n : 1, sizeof(Item));
+  if (!l->items) { l->total = -1; return l; }
+  const cJSON *m;
+  cJSON_ArrayForEach(m, metas) {
+    if (l->n >= n) break;
+    Item *it = &l->items[l->n];
+    sb_fill_item(it, m, type);
+    if (!it->id[0]) continue;
+    if (query && *query) it->aliasMatch = search_alias(query, m);
+    l->n++;
+  }
   return l;
 }
 typedef struct { char url[SB_ADDON_REQ + 256], type[16], key[SB_ADDON_REQ + 264]; int n; /* key: "cat:" + the whole address (cut short, every catalog of one addon shared one file) */ void (*cb)(ItemList *, int, void *); void *ud; char *cachedJson; int force; } CatReq; /* force: asked past the addon's cacheMaxAge, the kept copy not shown again */
@@ -336,7 +349,7 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
     cat_work(k); on_cat_job(0, NULL, 0, k); return; } /* (no thread: here, as before) */
   Uint32 tq0 = SDL_GetTicks(); cJSON *j = st >= 200 && st < 300 ? net_json(b) : NULL; const cJSON *metas = js_arr(j, "metas"); /* (any 2xx, as the official apps) */
   if (metas && cJSON_GetArraySize(metas)) {
-    ItemList *l = list_from_metas(metas, r->type, r->n); Uint32 tq1 = SDL_GetTicks();
+    ItemList *l = list_from_metas(metas, r->type, r->n, NULL); Uint32 tq1 = SDL_GetTicks();
     /* the slim list is what is cached; a copy under 12 h old stays on screen (the fresh order shows next launch) */
     cJSON *slim = cJSON_CreateArray(); for (int i = 0; i < l->n; i++) { Item *it = &l->items[i]; cJSON *o = cJSON_CreateObject();
       cJSON_AddStringToObject(o, "id", it->id); cJSON_AddStringToObject(o, "type", it->type); cJSON_AddStringToObject(o, "name", it->name); cJSON_AddStringToObject(o, "poster", it->poster);
@@ -357,7 +370,7 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
 static void cat_work(CatJob *k) {
   CatReq *r = k->r; Uint32 tq0 = SDL_GetTicks(); const cJSON *metas = js_arr(k->j, "metas");
   if (metas && cJSON_GetArraySize(metas)) { cat_strike(r, 0);
-    ItemList *l = list_from_metas(metas, r->type, r->n);
+    ItemList *l = list_from_metas(metas, r->type, r->n, NULL);
     cJSON *slim = cJSON_CreateArray(); for (int i = 0; i < l->n; i++) { Item *it = &l->items[i]; cJSON *o = cJSON_CreateObject();
       cJSON_AddStringToObject(o, "id", it->id); cJSON_AddStringToObject(o, "type", it->type); cJSON_AddStringToObject(o, "name", it->name); cJSON_AddStringToObject(o, "poster", it->poster);
       cJSON_AddStringToObject(o, "background", it->background); cJSON_AddStringToObject(o, "logo", it->logo); cJSON_AddStringToObject(o, "description", it->description); if (it->shape) cJSON_AddStringToObject(o, "posterShape", it->shape == 1 ? "landscape" : "square"); /* (#116: only when not a poster: a plain list's copy stays as it was) */ cJSON_AddStringToObject(o, "metaLine", it->metaLine); cJSON_AddItemToArray(slim, o); }
@@ -383,7 +396,7 @@ static void on_cat_cached(int st, const unsigned char *b, size_t n, void *ud) { 
   free(k); big_asked(r->url, 1); if (traktrows_is(r->url)) traktrows_fetch(r->url, on_catalog, r); else net_get(r->url, on_catalog, r); }
 static void *cat_cached_run(void *a) { plat_thread_background(5); CatJob *k = a; CatReq *r = k->r;
   size_t cl; unsigned char *t = cache_read(r->key, 0, &cl);
-  if (t) { cJSON *c = cJSON_Parse((const char *)t); if (cJSON_IsArray(c) && cJSON_GetArraySize(c)) { r->cachedJson = (char *)t; if (!r->force) k->l = list_from_metas(c, r->type, r->n); } else free(t); cJSON_Delete(c); }
+  if (t) { cJSON *c = cJSON_Parse((const char *)t); if (cJSON_IsArray(c) && cJSON_GetArraySize(c)) { r->cachedJson = (char *)t; if (!r->force) k->l = list_from_metas(c, r->type, r->n, NULL); } else free(t); cJSON_Delete(c); }
   if (r->cachedJson) { char hk[620], cp[1200]; snprintf(hk, sizeof hk, "cah:%s", r->url); size_t hl; unsigned char *h = cache_read(hk, 0, &hl); long age = h ? atol((const char *)h) : 0; free(h);
     k->age = age > 0 && cache_file(r->key, age, cp, sizeof cp) && !r->force; }
   net_file("", on_cat_cached, k); return NULL; }
@@ -391,7 +404,7 @@ void sb_catalog_url(const char *url, const char *type, int n, void (*cb)(ItemLis
   CatReq *r = calloc(1, sizeof *r); copy_str(r->url, sizeof r->url, url); copy_str(r->type, sizeof r->type, type); snprintf(r->key, sizeof r->key, "cat:%s", url); r->n = n; r->cb = cb; r->ud = ud;
   if (n > CAT_BIG) { CatJob *k = calloc(1, sizeof *k); k->r = r; pthread_t t; if (pthread_create(&t, NULL, cat_cached_run, k) == 0) { pthread_detach(t); return; } free(k); } /* (a big list: its kept copy read on its own thread) */
   size_t cl; unsigned char *t = cache_read(r->key, 0, &cl);
-  if (t) { cJSON *c = cJSON_Parse((const char *)t); if (cJSON_IsArray(c) && cJSON_GetArraySize(c)) { r->cachedJson = (char *)t; cb(list_from_metas(c, type, n), 1, ud); } else free(t); cJSON_Delete(c); }
+  if (t) { cJSON *c = cJSON_Parse((const char *)t); if (cJSON_IsArray(c) && cJSON_GetArraySize(c)) { r->cachedJson = (char *)t; cb(list_from_metas(c, type, n, NULL), 1, ud); } else free(t); cJSON_Delete(c); }
   /* the addon's own cacheMaxAge: a copy younger than that is the answer (no request) */
   if (r->cachedJson) { char hk[620], cp[1200]; snprintf(hk, sizeof hk, "cah:%s", url); size_t hl; unsigned char *h = cache_read(hk, 0, &hl); long age = h ? atol((const char *)h) : 0; free(h);
     if (age > 0 && cache_file(r->key, age, cp, sizeof cp)) { free(r->cachedJson); free(r); return; } }
@@ -404,26 +417,35 @@ void sb_catalog_recheck(const char *url, const char *type, int n, void (*cb)(Ite
   CatJob *k = calloc(1, sizeof *k); k->r = r; pthread_t t; if (pthread_create(&t, NULL, cat_cached_run, k) == 0) { pthread_detach(t); return; } free(k); free(r); }
 void sb_catalog(const CatalogDef *d, void (*cb)(ItemList *, int, void *), void *ud) { sb_catalog_url(d->url, d->type, 16, cb, ud); }
 /* a further page: the extra the catalog is shown with, and skip */
-typedef struct { char type[16]; void (*cb)(ItemList *, int, void *); void *ud; char who[140]; } PageReq; /* who: the catalog and its kind of host, for the log */
+typedef struct { char type[16], search[48]; int limit; void (*cb)(ItemList *, int, void *); void *ud; char who[140]; } PageReq; /* who: the catalog and its kind of host, for the log */
 /* a further page: its items made on a thread of their own (up to 200: 10-20 ms on a TV's drawing thread), handed back
    on the next frame */
 typedef struct { PageReq *r; cJSON *j; int st, more; ItemList *l; } PageJob;
 static void page_work(PageJob *k) { const cJSON *metas = js_arr(k->j, "metas");
   const cJSON *hm = cJSON_GetObjectItemCaseSensitive(k->j, "hasMore"); k->more = cJSON_IsBool(hm) ? cJSON_IsTrue(hm) : -1;
   int ok2 = k->st >= 200 && k->st < 300; if (ok2 && !k->j) fprintf(stderr, "[addon] a catalog page that is not JSON: %s\n", k->r->who);
-  k->l = ok2 || k->st == 404 ? list_from_metas(metas, k->r->type, 200) : NULL; /* (a 404 or no metas: the end) */
+  k->l = ok2 || k->st == 404 ? list_from_metas(metas, k->r->type, k->r->limit, k->r->search) : NULL; /* (a 404 or no metas: the end) */
   net_json_free(k->j); k->j = NULL; }
 static void on_page_done(int st, const unsigned char *b, size_t n, void *ud) { (void)st; (void)b; (void)n; PageJob *k = ud; k->r->cb(k->l, k->more, k->r->ud); free(k->r); free(k); }
 static void *page_run(void *a) { plat_thread_background(5); page_work(a); net_file("", on_page_done, a); return NULL; }
 static void on_page(int st, const unsigned char *b, size_t len, void *ud) {
-  (void)len; PageJob *k = calloc(1, sizeof *k); k->r = ud; k->st = st; k->j = st >= 200 && st < 300 ? net_json(b) : NULL;
+  (void)len; PageJob *k = calloc(1, sizeof *k);
+  if (!k) { PageReq *r = ud; r->cb(NULL, 0, r->ud); free(r); return; }
+  k->r = ud; k->st = st; k->j = st >= 200 && st < 300 ? net_json(b) : NULL;
   pthread_t t; if (pthread_create(&t, NULL, page_run, k) == 0) { pthread_detach(t); return; }
   page_work(k); on_page_done(0, NULL, 0, k); /* (no thread: here, as before) */
 }
 void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) {
   char ex[260] = "", sk[16], url[SB_ADDON_REQ + 512]; snprintf(sk, sizeof sk, "%d", skip); addon_extra_add(ex, sizeof ex, "skip", sk); if (d->extra[0]) { size_t l = strlen(ex); snprintf(ex + l, sizeof ex - l, "&%s", d->extra); } /* (skip first, then the rest: the official core's order, for addons that read the path as it is) */
   snprintf(url, sizeof url, "%s/%s.json", d->path, ex); addon_q_add(url, sizeof url, d->q);
-  PageReq *r = calloc(1, sizeof *r); copy_str(r->type, sizeof r->type, d->type); r->cb = cb; r->ud = ud; snprintf(r->who, sizeof r->who, "%.96s (%s)", d->title, sb_host_class(d->path)); net_get(url, on_page, r);
+  PageReq *r = calloc(1, sizeof *r);
+  if (!r) { cb(NULL, 0, ud); return; }
+  copy_str(r->type, sizeof r->type, d->type); r->cb = cb; r->ud = ud; snprintf(r->who, sizeof r->who, "%.96s (%s)", d->title, sb_host_class(d->path));
+  copy_str(r->search, sizeof r->search, d->search);
+  int search = r->search[0] != 0;
+  r->limit = search && !d->skip ? 960 : 200;
+  if (search && !skip) net_get_timeout(d->url, 45000, on_page, r);
+  else net_get(url, on_page, r);
 }
 /* every catalog that takes a search (and needs nothing else), in addon order */
 int sb_search_defs(const char *q, CatalogDef *out, int max) {
@@ -432,11 +454,12 @@ int sb_search_defs(const char *q, CatalogDef *out, int max) {
     if (cats) cJSON_ArrayForEach(cat, cats) { const char *ctype = js_str(cat, "type", NULL), *cid = js_str(cat, "id", NULL);
       if (!ctype || !cid || !addon_cat_accepts(cat, SN, 1) || n >= max) continue;
       char path[SB_ADDON_REQ], te[96], ie[300], ex[300] = ""; addon_urlenc(ctype, te, sizeof te); addon_urlenc(cid, ie, sizeof ie); snprintf(path, sizeof path, "%s/catalog/%s/%s", base, te, ie);
-      addon_extra_add(ex, sizeof ex, "search", q); def_set(&out[n], js_str(cat, "name", ""), ctype, path, ex, 0, ""); def_q(&out[n], aq); n++; } }
+      addon_extra_add(ex, sizeof ex, "search", q); def_set(&out[n], js_str(cat, "name", ""), ctype, path, ex, addon_cat_extra(cat, "skip", NULL, NULL, NULL), ""); def_q(&out[n], aq); n++; } }
   /* no addon that searches (signed out: none installed; or every one switched off): Cinemeta's own, as Home and Discover
      fall back to it (its suggestions came, and a search then asked nobody: a blank page) */
   if (!n) { const char *ty[2] = { "movie", "series" }; for (int i = 0; i < 2 && n < max; i++) { char ex[300] = "", path[200], key[16]; addon_extra_add(ex, sizeof ex, "search", q); snprintf(path, sizeof path, CINEMETA "/catalog/%s/top", ty[i]); snprintf(key, sizeof key, "sc_%d", i);
       def_set(&out[n++], i ? "Series" : "Movies", ty[i], path, ex, 1, key); } }
+  for (int i = 0; i < n; i++) copy_str(out[i].search, sizeof out[i].search, q);
   return n;
 }
 
