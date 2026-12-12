@@ -3,7 +3,7 @@
 #include "core/sbdts.h"
 #include "platform/plat.h"
 #include "platform/mem.h"
-#include <SDL2/SDL.h>
+#include "core/app_paths.h"
 #include <dlfcn.h>
 #include <time.h>
 #include <sys/resource.h>
@@ -195,26 +195,14 @@ static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
 static const sbd_api *D; static int dTried;
 static int dts_load(void) { /* the converter library, beside the app */
   if (D) return 1; if (dTried) return 0; dTried = 1;
-  char *base = SDL_GetBasePath(), p[1200];
-#ifdef __APPLE__
-  snprintf(p, sizeof p, "%slibsbdts.dylib", base ? base : "");
-#else
-  snprintf(p, sizeof p, "%slibsbdts.so", base ? base : "");
-#endif
-  SDL_free(base);
+  char p[1200]; app_library_path(p, sizeof p, SB_DTS_LIB);
   void *h = dlopen(p, RTLD_NOW | RTLD_LOCAL); if (!h) { fprintf(stderr, "[dts] no converter library: %s\n", dlerror()); return 0; }
   const sbd_api *(*get)(void) = (const sbd_api *(*)(void))dlsym(h, "sbd_get");
   if (!get || !get() || get()->api() != SBD_API_VERSION) { fprintf(stderr, "[dts] the converter library does not match\n"); return 0; }
   D = get(); fprintf(stderr, "[dts] converter %s\n", D->version()); return 1;
 }
 int hls_conv_available(void) {
-  if (D) return 1; char *base = SDL_GetBasePath(), p[1200];
-#ifdef __APPLE__
-  snprintf(p, sizeof p, "%slibsbdts.dylib", base ? base : "");
-#else
-  snprintf(p, sizeof p, "%slibsbdts.so", base ? base : "");
-#endif
-  SDL_free(base); return access(p, R_OK) == 0;
+  if (D) return 1; char p[1200]; app_library_path(p, sizeof p, SB_DTS_LIB); return access(p, R_OK) == 0;
 }
 static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static int rss_mb(void) {

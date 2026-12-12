@@ -17,6 +17,11 @@ cp "$ROOT"/assets/{icon.png,logo.png,splashicon.png,splashbg.jpg,cacert.pem,what
 cp "$ROOT"/pkg/icon.png "$ROOT"/pkg/largeIcon.png "$ROOT"/pkg/bgImage.png "$ROOT"/pkg/imageForRecents.png "$STAGE/app/" # (bgImage / imageForRecents: the launcher's enlarged and recent tiles; made by tools/launcher_art.py)
 cp -R "$ROOT/assets/fonts" "$ROOT/assets/i18n" "$ROOT/assets/sounds" "$ROOT/assets/guide" "$ROOT/assets/flags" "$STAGE/app/assets/"
 [ -d "$ROOT/third_party/licenses" ] && cp -R "$ROOT/third_party/licenses" "$STAGE/app/licenses" || true
+if [ -n "${WEBOS_SDL:-}" ]; then
+  mkdir -p "$STAGE/app/lib" "$STAGE/app/licenses"
+  cp "$ROOT/build/webos/libSDL2-webos.so" "$STAGE/app/lib/"
+  cp "$WEBOS_SDL/share/licenses/SDL2/LICENSE.txt" "$STAGE/app/licenses/SDL2.txt"
+fi
 # nothing personal may travel in the package (build paths are not kept: the binary is stripped)
 if grep -rl -e "$HOME" -e "$(basename "$HOME")@" "$STAGE" >/dev/null 2>&1; then echo "personal path still in the package:"; grep -rl -e "$HOME" "$STAGE"; exit 1; fi
 mkdir -p "$ROOT/dist"

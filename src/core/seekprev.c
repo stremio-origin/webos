@@ -9,7 +9,7 @@
 #include "core/video.h"
 #include "platform/plat.h"
 #include "ui/gfx.h"
-#include <SDL2/SDL.h>
+#include "core/app_paths.h"
 #include <dlfcn.h>
 #include <math.h>
 #include <pthread.h>
@@ -57,13 +57,7 @@ static void load_once(void) {
 #ifdef __ANDROID__
   h = dlopen("libsbprev.so", RTLD_NOW | RTLD_LOCAL); if (!h) h = dlopen("libsbdts.so", RTLD_NOW | RTLD_LOCAL);
 #else
-  char *base = SDL_GetBasePath(), p[1200];
-#ifdef __APPLE__
-  snprintf(p, sizeof p, "%slibsbdts.dylib", base ? base : "");
-#else
-  snprintf(p, sizeof p, "%slibsbdts.so", base ? base : "");
-#endif
-  SDL_free(base); h = dlopen(p, RTLD_NOW | RTLD_LOCAL);
+  char p[1200]; app_library_path(p, sizeof p, SB_DTS_LIB); h = dlopen(p, RTLD_NOW | RTLD_LOCAL);
 #endif
   if (!h) return; const sbd_prev_api *(*get)(void) = (const sbd_prev_api *(*)(void))dlsym(h, "sbd_prev_get");
   const sbd_prev_api *a = get ? get() : NULL; if (a && a->api() == SBD_PREV_VERSION) api = a; }

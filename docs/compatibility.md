@@ -18,3 +18,15 @@ What I know comes from my own testing and from reports by people running the app
 - Dolby Vision profile 5 and converted Dolby Vision colours.
 
 If you try these, tell me how it went. Settings > About > Share logs gives a short code to paste in an issue.
+
+## Testing a bundled SDL on webOS
+
+If Origin starts without a window, you can build a test IPK with [SDL-webOS](https://github.com/webosbrew/SDL-webOS). The default build uses the TV's SDL.
+
+With `patchelf` on your PATH, extract the ARM SDL-webOS package (tested with 2.30.12) and point `WEBOS_SDL` at the directory containing `include`, `lib` and `share`.
+
+```sh
+WEBOS_SDL=/path/to/sdl-webos tools/package.sh
+```
+
+The build uses the matching headers because LG's SDL and SDL-webOS can lay out remote key events differently. The IPK includes the library under a distinct name so the system search path cannot select LG's copy. It also includes the SDL license. Run `tools/package.sh` without `WEBOS_SDL` to build the system SDL version again.
