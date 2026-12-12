@@ -21,6 +21,7 @@
 #include "ui/gfx.h"
 #include "ui/text.h"
 #include "ui/img.h"
+#include "ui/palette.h"
 #include "ui/icon.h"
 #include "ui/widgets.h"
 #include "ui/osk.h"
@@ -452,11 +453,13 @@ static int wrong_file(void) {
   if (P.wrong) return P.wrong > 0; if (P.isTrailer || !P.id[0] || no_lib() || live_title() || P.startAt < 0) return 0; /* ("Watch from the beginning": as always) */
   double dn = dur(); if (dn <= 0) return 0;
   cJSON *l = lib_get(P.id); const cJSON *st = js_obj(l, "state");
-  double d = st && !strcmp(js_str(st, "video_id", ""), P.vid) ? js_num(st, "duration", 0) / 1000 : 0, to = d > 0 ? js_num(st, "timeOffset", 0) / 1000 : 0;
+  const char *svid = st ? js_str(st, "video_id", "") : "";
+  int vidOk = !strcmp(svid, P.vid) || (!episodic() && !*svid);
+  double d = st && vidOk ? js_num(st, "duration", 0) / 1000 : 0, to = d > 0 ? js_num(st, "timeOffset", 0) / 1000 : 0;
   if (!(d > 0 && to > 5 && dn < d * 0.5 && (dn < 600 || to > dn - 30))) { P.wrong = -1; return 0; }
   P.wrong = 1; fprintf(stderr, "[player] not the file this place was kept in (%.0f s long, that one %.0f s, the place at %.0f s): nothing kept or marked\n", dn, d, to); return 1;
 }
-static void save_progress(int push) { double d = dur(), vt = video_time(); if (!P.id[0] || no_lib() || P.isTrailer || d <= 0 || live_title() || getenv("SB_PLAY_NOSAVE")) return; if (wrong_file()) return; /* (a live broadcast: no place in Continue Watching, nothing to resume) */ /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
+static void save_progress(int push) { double d = dur(), vt = video_time(); if (d <= 0 && P.meta) d = best_dur(P.meta, P.type) * 60.0; if (!P.id[0] || no_lib() || P.isTrailer || d <= 0 || live_title() || getenv("SB_PLAY_NOSAVE")) return; if (wrong_file()) return; /* (a live broadcast: no place in Continue Watching, nothing to resume) */ /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
   if (!P.live && vt < 5) return; /* (#166: backing out while loading/buffering must never overwrite a saved position with 0) */
   if (!P.didResume && vt < 5 && P.played < 5) return; /* (#166: don't clobber existing CW position before resume completes) */
   ep_decide(); if (P.epState != 1) return; /* an earlier episode not watched long enough yet, or a special: the series keeps its place */
@@ -486,7 +489,8 @@ static void try_resume(void) {
   { float tp = lib_trakt_resume(P.id, P.vid); double d = dur(); if (tp > 0 && d > 0) { double sec = tp * d; /* Trakt's pause, the newer (another app, another device) */
       if (sec > 5 && sec < d - 30) { video_seek(sec); char ft[32]; fmt_time(sec, ft, sizeof ft); snprintf(resumeMsg, sizeof resumeMsg, "%s%s", T("Resuming from "), ft); fprintf(stderr, "[trakt] resumed at Trakt's pause, %.0f %%\n", tp * 100); } return; } }
   cJSON *l = lib_get(P.id); const cJSON *st = js_obj(l, "state"); if (!st) return;
-  if (!strcmp(js_str(st, "video_id", ""), P.vid) && js_num(st, "timeOffset", 0) > 5000) { double sec = js_num(st, "timeOffset", 0) / 1000, d = js_num(st, "duration", 0) / 1000;
+  const char *svid = js_str(st, "video_id", "");
+  if ((!strcmp(svid, P.vid) || (!episodic() && !*svid)) && js_num(st, "timeOffset", 0) > 5000) { double sec = js_num(st, "timeOffset", 0) / 1000, d = js_num(st, "duration", 0) / 1000;
     if (!d || sec < d - 30) { video_seek(sec); char ft[32]; fmt_time(sec, ft, sizeof ft); snprintf(resumeMsg, sizeof resumeMsg, "%s%s", T("Resuming from "), ft); } } /* said as the picture comes up, not while it loads behind the art */
 }
 
@@ -3850,19 +3854,104 @@ static void draw_osd(void) {
   float W = SB_W, H = SB_H, bx = 72, rowTop = H - 54 - 94, L25 = text_line_height(25), barTop = rowTop - 30 - L25, ttlBot = barTop - 32;
   bake();
   /* the shades: the bottom for the controls, the top for the clock, the vignette when paused */
-  /* #2 Ambient Cinema Glow: subtle living ambient glow along letterbox/pillarbox edges during playback */
-  if (P.live && !P.isTrailer) {
+  /* #12 Cinema Ambient Mode (webOS): exact letterbox/pillarbox-only living glow from title palette + blurred artwork wash */
+  if (P.live && !P.isTrailer && !strcmp(P.aspect, "fit")) {
     const char *ag = store_get("ambientGlow", "subtle");
     if (strcmp(ag, "off") != 0) {
-      float str = !strcmp(ag, "vivid") ? 0.19f : 0.09f;
-      float pulse = 0.85f + 0.15f * sinf((float)now_() * 0.7f);
-      float a = str * pulse;
-      gfx_rrect_v(0, 0, W, 118, 0, col_alpha(ACC2 | 0xff000000u, a), col_alpha(ACC | 0xff000000u, 0));
-      gfx_rrect_v(0, H - 118, W, 118, 0, col_alpha(ACC | 0xff000000u, 0), col_alpha(ACC | 0xff000000u, a));
       int vw = video_width(), vh = video_height();
-      if (vw > 0 && vh > 0 && (float)vw / (float)vh < 1.65f && !strcmp(P.aspect, "fit")) {
-        gfx_rrect_h(0, 0, 140, H, 0, col_alpha(ACC | 0xff000000u, a * 0.9f), col_alpha(ACC | 0xff000000u, 0));
-        gfx_rrect_h(W - 140, 0, 140, H, 0, col_alpha(ACC | 0xff000000u, 0), col_alpha(ACC | 0xff000000u, a * 0.9f));
+      if (vw > 0 && vh > 0) {
+        float fit = fminf(W / (float)vw, H / (float)vh);
+        float fw = vw * fit, fh = vh * fit;
+        float fx = (W - fw) * 0.5f, fy = (H - fh) * 0.5f;
+        int pillar = fx >= 8.0f, letter = fy >= 8.0f;
+        if (pillar || letter) {
+          /* Extract 2-tone cinematic palette from playing title's artwork (smoothly interpolated, OLED-safe drift) */
+          static char ambFor[SB_ID]; static uint32_t ambTgtA, ambTgtB, ambCurA, ambCurB; static int ambReady;
+          if (strcmp(ambFor, P.id) != 0) {
+            snprintf(ambFor, sizeof ambFor, "%s", P.id);
+            ambTgtA = ACC2 | 0xff000000u; ambTgtB = ACC | 0xff000000u;
+            if (!ambCurA) { ambCurA = ambTgtA; ambCurB = ambTgtB; }
+            ambReady = 0;
+          }
+          const char *artSrc = P.bg[0] ? P.bg : P.poster;
+          if (!ambReady && artSrc[0]) {
+            Palette pal;
+            if (img_palette(artSrc, 320, 180, 0, &pal) == 1) {
+              ambReady = 1;
+              Swatch s1 = pal.vibrant.ok ? pal.vibrant : pal.light.ok ? pal.light : pal.muted;
+              Swatch s2 = pal.muted.ok && fabsf(pal.muted.h - s1.h) > 18.0f ? pal.muted : (pal.dark.ok ? pal.dark : s1);
+              if (s1.ok) {
+                float sat1 = clampf(s1.s * 1.15f, 0.35f, 0.88f), lit1 = clampf(s1.l, 0.38f, 0.62f);
+                ambTgtA = hsl2rgb(s1.h, sat1, lit1);
+                float h2 = s2.ok ? s2.h : fmodf(s1.h + 38.0f, 360.0f);
+                float sat2 = clampf((s2.ok ? s2.s : s1.s) * 1.05f, 0.28f, 0.82f), lit2 = clampf(s2.ok ? s2.l : 0.42f, 0.32f, 0.55f);
+                ambTgtB = hsl2rgb(h2, sat2, lit2);
+              }
+            }
+          }
+          float lk = clampf(app_dt() * 1.8f, 0.01f, 0.12f);
+          ambCurA = col_mix(ambCurA, ambTgtA, lk);
+          ambCurB = col_mix(ambCurB, ambTgtB, lk);
+          int vivid = !strcmp(ag, "vivid");
+          float dimF = 1.0f - 0.55f * P.dim.v;
+          float oledF = 1.0f - clampf(atoi(store_get("oledDim", "0")) / 100.0f, 0.0f, 0.6f);
+          float tm = (float)now_();
+          float breath = 0.88f + 0.12f * sinf(tm * 0.55f);
+          float baseA = (vivid ? 0.36f : 0.18f) * breath * dimF * oledF;
+          float drift1 = sinf(tm * 0.27f) * 64.0f, drift2 = cosf(tm * 0.21f) * 58.0f;
+          GLuint rad = gfx_radial_tex();
+          float asp = 16.0f / 9.0f;
+          GLuint artTex = artSrc[0] ? img_get(artSrc, 640, 360, &asp) : 0;
+          float washA = (vivid ? 0.20f : 0.10f) * dimF * oledF;
+          if (pillar) {
+            float rw = W - (fx + fw);
+            /* Left pillarbox bar: [0 .. fx] */
+            gfx_clip_push(0, 0, fx, H);
+            if (artTex && washA > 0.01f) {
+              gfx_image(artTex, -40, -24 + drift1 * 0.15f, fx + 80, H + 48, 0, WHITE_A((int)(255 * washA)), 0, 0, 0.35f, 1);
+              gfx_rrect_h(0, 0, fx, H, 0, BLACK_A(215), BLACK_A(55));
+            }
+            float rx = fx * 1.55f, ry = H * 0.56f;
+            gfx_alpha_tex(rad, fx - rx, H * 0.30f + drift1 - ry, rx * 2, ry * 2, col_alpha(ambCurA, baseA));
+            gfx_alpha_tex(rad, fx - rx, H * 0.72f + drift2 - ry, rx * 2, ry * 2, col_alpha(ambCurB, baseA * 0.92f));
+            gfx_rrect_h(fx - 8, 0, 8, H, 0, BLACK_A(0), BLACK_A(85)); /* soft optical seam at video border */
+            gfx_clip_pop();
+            /* Right pillarbox bar: [fx+fw .. W] */
+            gfx_clip_push(fx + fw, 0, rw, H);
+            if (artTex && washA > 0.01f) {
+              gfx_image(artTex, fx + fw - 40, -24 - drift1 * 0.15f, rw + 80, H + 48, 0, WHITE_A((int)(255 * washA)), 0.65f, 0, 1, 1);
+              gfx_rrect_h(fx + fw, 0, rw, H, 0, BLACK_A(55), BLACK_A(215));
+            }
+            gfx_alpha_tex(rad, fx + fw - rx, H * 0.34f - drift2 - ry, rx * 2, ry * 2, col_alpha(ambCurB, baseA));
+            gfx_alpha_tex(rad, fx + fw - rx, H * 0.70f - drift1 - ry, rx * 2, ry * 2, col_alpha(ambCurA, baseA * 0.92f));
+            gfx_rrect_h(fx + fw, 0, 8, H, 0, BLACK_A(85), BLACK_A(0));
+            gfx_clip_pop();
+          } else if (letter) {
+            float bh = H - (fy + fh);
+            /* Top letterbox bar: [0 .. fy] */
+            gfx_clip_push(0, 0, W, fy);
+            if (artTex && washA > 0.01f) {
+              gfx_image(artTex, -32 + drift1 * 0.2f, -20, W + 64, fy + 40, 0, WHITE_A((int)(255 * washA)), 0, 0, 1, 0.25f);
+              gfx_rrect_v(0, 0, W, fy, 0, BLACK_A(215), BLACK_A(55));
+            }
+            float rx = W * 0.54f, ry = fy * 1.75f;
+            gfx_alpha_tex(rad, W * 0.30f + drift1 - rx, fy - ry, rx * 2, ry * 2, col_alpha(ambCurA, baseA));
+            gfx_alpha_tex(rad, W * 0.72f + drift2 - rx, fy - ry, rx * 2, ry * 2, col_alpha(ambCurB, baseA * 0.92f));
+            gfx_rrect_v(0, fy - 6, W, 6, 0, BLACK_A(0), BLACK_A(80));
+            gfx_clip_pop();
+            /* Bottom letterbox bar: [fy+fh .. H] (extra subtle attenuation so bottom subtitles stay crisp) */
+            float botMul = 0.82f;
+            gfx_clip_push(0, fy + fh, W, bh);
+            if (artTex && washA > 0.01f) {
+              gfx_image(artTex, -32 - drift1 * 0.2f, fy + fh - 20, W + 64, bh + 40, 0, WHITE_A((int)(255 * washA * botMul)), 0, 0.75f, 1, 1);
+              gfx_rrect_v(0, fy + fh, W, bh, 0, BLACK_A(55), BLACK_A(215));
+            }
+            gfx_alpha_tex(rad, W * 0.34f - drift2 - rx, fy + fh - ry, rx * 2, ry * 2, col_alpha(ambCurB, baseA * botMul));
+            gfx_alpha_tex(rad, W * 0.70f - drift1 - rx, fy + fh - ry, rx * 2, ry * 2, col_alpha(ambCurA, baseA * 0.92f * botMul));
+            gfx_rrect_v(0, fy + fh, W, 6, 0, BLACK_A(80), BLACK_A(0));
+            gfx_clip_pop();
+          }
+        }
       }
     }
   }
@@ -3896,6 +3985,18 @@ static void draw_osd(void) {
       float pulse = 0.65f + 0.35f * sinf((float)now_() * 4);
       gfx_circle(px2 + 23, py2 + ph2 / 2, 5, col_alpha(active ? RGB(0x4a, 0xde, 0x80) : RGB(0xf5, 0xb4, 0x2a), pulse));
       text_draw(netLine, px2 + 38, py2 + (ph2 - text_line_height(22)) / 2, 22, 700, WHITE_A(240), 0, 0, ALIGN_LEFT);
+      /* (#11: after 6s of continuous buffering on a non-local stream, offer a 1-press escape to try another source) */
+      static double stallT0;
+      if (P.bufA.v > 0.6f && !P.isTrailer && !live_title()) {
+        if (!stallT0) stallT0 = now_();
+        if (now_() - stallT0 >= 6.0 && !P.mode) {
+          const char *sl = T("Stalling? Open Sources to switch stream");
+          float sw = text_width(sl, 19, 700, 0) + 34, sh = 36, sx = cx - sw / 2, sy = py2 + ph2 + 12;
+          gfx_rrect(sx, sy, sw, sh, sh / 2, RGBA(245, 180, 42, 34));
+          gfx_ring(sx, sy, sw, sh, sh / 2, 1.1f, RGBA(245, 180, 42, 145));
+          text_draw(sl, sx + sw / 2, sy + (sh - text_line_height(19)) / 2, 19, 700, RGB(0xfd, 0xd8, 0x62), 0, 0, ALIGN_CENTER);
+        }
+      } else stallT0 = 0;
     }
     gfx_opacity_pop(); }
   /* top left, as the film starts, for 6-8 s: bold high-contrast Parents Guide pill with intensity color-coding

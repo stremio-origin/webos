@@ -102,7 +102,7 @@ static size_t on_header(char *p, size_t s, size_t n, void *ud) {
   return len;
 }
 /* ---- ETag conditional GET cache (48-entry LRU, up to 512 KB per body) ----------------------- */
-#define ETAG_SLOTS 48
+#define ETAG_SLOTS 128
 #define ETAG_MAX_BODY (512u * 1024)
 static pthread_mutex_t etagMu = PTHREAD_MUTEX_INITIALIZER;
 static struct { char *url; char etag[128]; unsigned char *body; size_t len; unsigned tick; } etagC[ETAG_SLOTS];

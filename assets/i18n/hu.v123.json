@@ -449,5 +449,12 @@
   "Next week": "Jövő héten",
   "Just aired": "Most jelent meg",
   "In {n}d": "{n} nap múlva",
-  "Next 14 days": "Következő 14 nap"
+  "Next 14 days": "Következő 14 nap",
+  "Screen orientation": "Képernyő tájolása",
+  "Landscape": "Fekvő",
+  "Portrait": "Álló",
+  "Ambient glow": "Ambient mód",
+  "Try another source": "Másik forrás próbálása",
+  "Stalling? Open Sources to switch stream": "Megállt? Nyisd meg a Forrásokat váltáshoz",
+  "Next {n} days": "Következő {n} nap"
 }

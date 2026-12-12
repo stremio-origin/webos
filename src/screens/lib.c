@@ -49,7 +49,7 @@ static void lib_pin_toggle(const char *id) { char k[SB_ID + 16]; snprintf(k, siz
 static const char *S_KEY[4] = { "added", "watched", "az", "year" };
 static const char *S_LB[4] = { "Recently added", "Recently watched", "A\xe2\x80\x93Z", "Newest" };
 
-typedef struct { Item it; int year, cw, done; double added, seen; float pct, left; char poster[512]; char ckey[24]; int nIn, nAll, det; int upHas, upDay, upS, upE; char upTitle[96]; } LibIt; /* ckey: a collection's card; up*: nearest upcoming/just-aired episode (-2..+14d) */
+typedef struct { Item it; int year, cw, done; double added, seen; float pct, left; char poster[512]; char ckey[24]; int nIn, nAll, det; int upHas, upDay, upS, upE; char upTitle[96], upVid[SB_VID]; } LibIt; /* ckey: a collection's card; up*: nearest upcoming/just-aired episode */
 /* the head's words: its facts (they can come a moment later than the title, then they crossfade in place); mp and
    lftW: the meta line and the time left, measured when the facts are made */
 typedef struct { int left; float pct; char meta[200], gen[200], bits[120], lft[80], desc[1024]; int measured; float lftW; MetaParts mp; } Facts;
@@ -86,10 +86,11 @@ static void up_fmt_day(int d, char *out, size_t cap) {
   else { char n[16]; snprintf(n, sizeof n, "%d", d); snprintf(out, cap, "%s", T1("In {n}d", "n", n)); }
 }
 static void scan_upcoming(LibIt *o, time_t today_t) {
-  o->upHas = 0; o->upDay = 999; o->upS = o->upE = 0; o->upTitle[0] = 0;
+  o->upHas = 0; o->upDay = 999; o->upS = o->upE = 0; o->upTitle[0] = 0; o->upVid[0] = 0;
   if (strcmp(o->it.type, "series")) return;
   const cJSON *m = sb_meta_cached("series", o->it.id); if (!m) return;
   const cJSON *vids = js_arr(m, "videos"); if (!vids) return;
+  int maxDays = atoi(store_get("upcomingDays", "14")); if (maxDays < 3 || maxDays > 60) maxDays = 14;
   int bestOrd = 9999;
   const cJSON *v;
   cJSON_ArrayForEach(v, vids) {
@@ -106,12 +107,13 @@ static void scan_upcoming(LibIt *o, time_t today_t) {
     struct tm et; memset(&et, 0, sizeof et); et.tm_year = yr - 1900; et.tm_mon = mo - 1; et.tm_mday = da;
     time_t ep_t = timegm(&et);
     int dd = (int)floor((double)(ep_t - today_t) / 86400.0);
-    if (dd < -2 || dd > 14) continue;
+    if (dd < -2 || dd > maxDays) continue;
     int ord = up_order(dd);
     if (!o->upHas || ord < bestOrd || (ord == bestOrd && (s < o->upS || (s == o->upS && e < o->upE)))) {
       bestOrd = ord; o->upHas = 1; o->upDay = dd; o->upS = s; o->upE = e;
       const char *tn = js_str(v, "name", ""); if (!tn[0]) tn = js_str(v, "title", "");
       snprintf(o->upTitle, sizeof o->upTitle, "%s", tn);
+      snprintf(o->upVid, sizeof o->upVid, "%s", js_str(v, "id", ""));
     }
   }
 }
@@ -513,5 +515,12 @@ static int origin(float *x, float *y) {
   *x = col_x(c) + LW / 2; *y = ROW0_Y + r * LROWH + L.gridY.v + LH / 2; return 1;
 }
 /* OK on a card: a collection opens its page, a title as anywhere */
-static void lib_open(const Item *it) { if (!strcmp(it->type, "collection")) { DetailParams p; memset(&p, 0, sizeof p); p.it = *it; app_go(SCR_SIM, &p, 0); return; } app_open_item(it); }
+static void lib_open(const Item *it) {
+  if (!strcmp(it->type, "collection")) { DetailParams p; memset(&p, 0, sizeof p); p.it = *it; app_go(SCR_SIM, &p, 0); return; }
+  if (L.tab == F_UP) { /* (#13: opening a Today/Just-aired episode in Upcoming jumps straight to that episode) */
+    const LibIt *o = at(L.idx);
+    if (o && o->upHas && o->upDay <= 0 && o->upVid[0]) { Item ep = *it; snprintf(ep.videoId, sizeof ep.videoId, "%s", o->upVid); app_open_item(&ep); return; }
+  }
+  app_open_item(it);
+}
 Screen libScreen = { enter, NULL, key, tick, draw, focused, lib_open, NULL, origin };

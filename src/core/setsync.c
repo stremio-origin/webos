@@ -32,7 +32,7 @@ static const char *const SYNC_KEYS[] = {
   "seekPreviews", "seekPreviewsWait", "skipIntro", "aspectMode", "sleepTimer", "watchedPct",
   "nextCountdown", "bingeLimit", "oledDim", "warmNight", "autoTryNext", "upcomingDays", "metaSource",
   "netCacheMs", "streamLangBoost", "addonTimeout", "seekLongStep", "playerPtr", "playFromHome",
-  "dv7Convert", "p2pTcpOnly", "seekPreviewsTorrent", "secondClock",
+  "dv7Convert", "p2pTcpOnly", "seekPreviewsTorrent", "secondClock", "playerOrient", "libQuickFilter",
   "colorRed", "colorGreen", "colorYellow", "colorBlue",
   /* Downloads (the phone: kept here too, so a reinstall brings them back) */
   "dlAuto", "dlQuality", "dlMaxRes", "dlRate", "dlHdr", "dlAtOnce", "dlMode", "dlWifi",
@@ -437,7 +437,7 @@ static int apply_remote_keys(const cJSON *keys, int forceAll) {
     const cJSON *spA = cJSON_GetObjectItemCaseSensitive(keys, "__showPrefs");
     if (cJSON_IsArray(spA) && cJSON_GetArraySize(spA) >= 3) {
       const cJSON *v = cJSON_GetArrayItem(spA, 0), *t = cJSON_GetArrayItem(spA, 1), *d = cJSON_GetArrayItem(spA, 2);
-      if (cJSON_IsString(v) && v->valuestring && strlen(v->valuestring) < 8192 && cJSON_IsNumber(t) && cJSON_IsString(d)) {
+      if (cJSON_IsString(v) && v->valuestring && strlen(v->valuestring) < 16384 && cJSON_IsNumber(t) && cJSON_IsString(d)) {
         long long rTs = (long long)t->valuedouble, lTs = 0; const char *rDev = d->valuestring ? d->valuestring : "", *lDev = "";
         ts_get("__showPrefs", &lTs, &lDev);
         if (forceAll || is_newer(rTs, rDev, lTs, lDev)) {

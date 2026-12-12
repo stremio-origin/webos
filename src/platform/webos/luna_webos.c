@@ -158,7 +158,7 @@ int plat_luna_send(const char *uri, const char *payload) {
    requests): every reply reaches its callback from plat_luna_pump() on the main thread, so the callbacks never
    race the app. The own handle's replies are dispatched when its context runs there; the helper's arrive on its
    thread and wait in a queue */
-#define SUBS 4
+#define SUBS 8
 static struct { unsigned long tok; PlatLunaCb cb; void *ud; int on, viaHelper, viaApp; unsigned gen; } subs[SUBS];
 typedef struct { HCtx h; int slot; unsigned gen; } HSub; /* h first: the helper hands its address back */
 static HSub hsubs[SUBS];

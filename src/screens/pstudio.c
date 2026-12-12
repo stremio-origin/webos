@@ -161,6 +161,7 @@ static void st_layout(SLay *L, int cat) {
   case C_PICT:
     y = si_head(L, y, "Picture size");
     y = si_opts(L, y, "aspectMode");
+    y = si_step(L, y, "Ambient glow", "ambientGlow");
     y = si_head(L, y, "Remote & shortcuts");
     y += si_row(L, IK_SWITCH, y, "Pointer during playback", "playerPtr", NULL, 64) + 12; L->it[L->n - 1].ci = nsw++;
     break;

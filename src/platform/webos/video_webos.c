@@ -334,8 +334,9 @@ static bool on_load(LSHandle *h, LSMessage *m, void *ctx) {
 static int ss_answer(const char *p, char *out, size_t cap) {
   char ts[64]; if (!ssreq_active(p, ts, sizeof ts)) { static int said; if (p && said < 8) { said++; fprintf(stderr, "[video] screen saver message, not a request: %.120s\n", p); } return 0; } /* (read whatever its spacing: it came pretty-printed; every other message logged, a few, so a format the TV changes shows) */
   pthread_mutex_lock(&mu); int hold = screensaverHeld(); int pl = S.playing, pz = S.pausedByUs; pthread_mutex_unlock(&mu);
-  if (hold && pz && app_behind()) hold = 0; /* (#69: behind another app, its own screen saver never shows over a paused film: the TV's comes) */
-  extern volatile int saver_tv_hold; int own = 0; if (!hold && saver_tv_hold && !app_behind()) hold = own = 1; /* the app's own screen saver is on (Settings): it comes, never the TV's over it; Off: the TV's as before */
+  extern volatile int saver_tv_hold;
+  if (hold && pz && (app_behind() || !saver_tv_hold)) hold = 0; /* (#69/#173: behind another app, or app screensaver Off: let the TV's OLED screensaver activate on pause) */
+  int own = 0; if (!hold && saver_tv_hold && !app_behind()) hold = own = 1; /* the app's own screen saver is on (Settings): it comes, never the TV's over it; Off: the TV's as before */
   snprintf(out, cap, "{\"clientName\":\"%s\",\"ack\":%s,\"timestamp\":%s}", SB_APP_ID, hold ? "false" : "true", ts); /* the timestamp sent back exactly as it came */
   fprintf(stderr, "[video] screen saver asked: %s\n", !hold ? "let through" : own ? "held (the app's own screen saver comes instead)" : pz ? "held (a film is paused: the app's own screen saver comes over it)" : pl ? "held (a film plays)" : "held (a film is loading, buffering or seeking)");
   return 1;

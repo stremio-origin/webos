@@ -156,10 +156,11 @@ static void def_set(CatalogDef *d, const char *title, const char *type, const ch
 /* every installed catalog a board can show, in addon order (as the official board): one asked with nothing chosen,
    or with the first option of each required property (Cinemeta's "year" with this year); never one that needs a
    search or a list of ids. from: how many to pass over first */
+static int adult_skip(const cJSON *ad, const cJSON *cat);
 static int board_defs(CatalogDef *out, int max, int from) {
   int n = 0, seen = 0; cJSON *a = sb_addons(); const cJSON *ad; if (!a) return 0; int ai = 0;
-  cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad)) { ai++; continue; } const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); int ci = 0;
-    if (cats) cJSON_ArrayForEach(cat, cats) {
+  cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad) || adult_skip(ad, NULL)) { ai++; continue; } const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); int ci = 0;
+    if (cats) cJSON_ArrayForEach(cat, cats) { if (adult_skip(ad, cat)) { ci++; continue; }
       const char *ctype = js_str(cat, "type", NULL), *cid = js_str(cat, "id", NULL);
       if (ctype && cid && *ctype && *cid && js_bool(cat, "showInHome", 1) && addon_cat_accepts(cat, NULL, 0) && seen++ >= from && n < max) {
         CatalogDef *d = &out[n++]; const char *nm = js_str(cat, "name", ""); char title[96], key[48], path[SB_ADDON_REQ], te[96], ie[300];
@@ -191,8 +192,8 @@ static int disc_cat_ok(const cJSON *cat, char *ex, size_t cap) { const char *t =
   return t && id && *t && *id && strcmp(t, "tv") && strcmp(t, "channel") && addon_cat_default_extra(cat, ex, cap) == 0; }
 int sb_disc_types(char (*out)[16], int max) {
   int n = 0; cJSON *a = sb_addons(); const cJSON *ad; static const char *const first[] = { "movie", "series" };
-  for (int f = 0; f < 3; f++) { if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad)) continue; const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat;
-      if (cats) cJSON_ArrayForEach(cat, cats) { char ex[200]; if (!disc_cat_ok(cat, ex, sizeof ex)) continue; const char *t = js_str(cat, "type", "");
+  for (int f = 0; f < 3; f++) { if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad) || adult_skip(ad, NULL)) continue; const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat;
+      if (cats) cJSON_ArrayForEach(cat, cats) { if (adult_skip(ad, cat)) continue; char ex[200]; if (!disc_cat_ok(cat, ex, sizeof ex)) continue; const char *t = js_str(cat, "type", "");
         if (f < 2 ? strcmp(t, first[f]) : (!strcmp(t, "movie") || !strcmp(t, "series"))) continue; /* (films, then series, then the rest as met) */
         int dup = 0; for (int i = 0; i < n && !dup; i++) dup = !strcmp(out[i], t); if (!dup && n < max) copy_str(out[n++], 16, t); } } }
   if (!n && max >= 2) { copy_str(out[0], 16, "movie"); copy_str(out[1], 16, "series"); n = 2; }
@@ -200,8 +201,8 @@ int sb_disc_types(char (*out)[16], int max) {
 }
 int sb_disc_cats(const char *type, CatalogDef *out, char (*addon)[64], int max) {
   int n = 0, ai = 0; cJSON *a = sb_addons(); const cJSON *ad;
-  if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad)) { ai++; continue; } const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); int ci = 0;
-    if (cats) cJSON_ArrayForEach(cat, cats) { char ex[200];
+  if (a) cJSON_ArrayForEach(ad, a) { if (!sb_addon_on(ad) || adult_skip(ad, NULL)) { ai++; continue; } const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat; char base[SB_ADDON_BASE], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); int ci = 0;
+    if (cats) cJSON_ArrayForEach(cat, cats) { if (adult_skip(ad, cat)) { ci++; continue; } char ex[200];
       if (n < max && disc_cat_ok(cat, ex, sizeof ex) && !strcmp(js_str(cat, "type", ""), type)) {
         char key[48], path[SB_ADDON_REQ], te[96], ie[300]; const char *nm = js_str(cat, "name", ""), *cid = js_str(cat, "id", "");
         snprintf(key, sizeof key, "dc%d_%d", ai, ci); addon_urlenc(type, te, sizeof te); addon_urlenc(cid, ie, sizeof ie); snprintf(path, sizeof path, "%s/catalog/%s/%s", base, te, ie);
@@ -244,12 +245,15 @@ int sb_disc_defs(CatalogDef *out, int max) {
 }
 /* Discover's filters: a type ("" films and series, "movie", "series") and a genre ("" any). With a genre: every
    installed catalog of that type that offers it and can be asked with it alone, asked with it (Cinemeta's when none) */
-static int adult_skip(const cJSON *ad, const cJSON *cat) { /* (#137: hide adult-flagged addons/catalogs when hideAdult is enabled, and always for a child's profile) */
-  if (profiles_kids_active()) return 1;
-  if (!strcmp(store_get("hideAdult", "true"), "false")) return 0;
+static int adult_skip(const cJSON *ad, const cJSON *cat) { /* (#137: hide ONLY explicitly adult-flagged addons/catalogs when hideAdult is enabled or on a Kids profile — never block non-adult addons!) */
+  if (!profiles_kids_active() && !strcmp(store_get("hideAdult", "true"), "false")) return 0;
+  if (cat) {
+    const cJSON *cbh = js_obj(cat, "behaviorHints");
+    const cJSON *ca = cbh ? cJSON_GetObjectItemCaseSensitive(cbh, "adult") : NULL;
+    if (cJSON_IsBool(ca)) return cJSON_IsTrue(ca) ? 1 : 0; /* explicit per-catalog flag wins over addon manifest */
+  }
   const cJSON *m = ad ? js_obj(ad, "manifest") : NULL;
   if (m && js_bool(js_obj(m, "behaviorHints"), "adult", 0)) return 1;
-  if (cat && js_bool(js_obj(cat, "behaviorHints"), "adult", 0)) return 1;
   return 0;
 }
 static int type_ok(const char *t, const char *want) { return *want ? !strcmp(t, want) : (!strcmp(t, "movie") || !strcmp(t, "series")); }
@@ -651,7 +655,13 @@ cJSON *lib_new_item(const Item *it) {
 }
 void lib_toggle(const Item *it) {
   cJSON *l = lib_get(it->id); const cJSON *rm = cJSON_GetObjectItemCaseSensitive(l, "removed");
-  if (l && cJSON_IsFalse(rm)) { set_bool(l, "removed", 1); lib_save(l); return; } /* removing leaves temp as it was */
+  if (l && cJSON_IsFalse(rm)) {
+    const cJSON *st = js_obj(l, "state");
+    double to = js_num(st, "timeOffset", 0), d = js_num(st, "duration", 0);
+    set_bool(l, "removed", 1);
+    if (to > 0 && !(d > 0 && to > d * 0.96)) set_bool(l, "temp", 1); /* (#166: removing a midway title from Library keeps it in Continue Watching) */
+    lib_save(l); return;
+  }
   if (!l) l = lib_new_item(it);
   set_bool(l, "removed", 0); set_bool(l, "temp", 0);
   /* what the title page knows wins over what the item had */
@@ -716,14 +726,20 @@ int lib_cw_info(const Item *it, CwInfo *out) {
 float lib_trakt_resume(const char *id, const char *vid) {
   const TwPlay *t = tw_play_of(id); if (!t || strcmp(t->vid, vid && *vid ? vid : id)) return 0; cJSON *l = lib_get(id);
   return (double)t->at * 1000 > (js_obj(l, "state") ? lib_last_ms(l) : 0) + TW_NEWER ? t->pct : 0; }
+static void lib_fill_art(cJSON *l, const char *type, const char *id, int fresh);
 static char progId[SB_ID]; static Uint32 progPushT;
 void lib_set_progress(const char *id, const Item *it, const char *vid, double to, double dur, int force) {
   cJSON *l = lib_get(id); if (!l) l = lib_new_item(it); cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state"); if (!s) { s = cJSON_CreateObject(); cJSON_AddItemToObject(l, "state", s); }
   if (it && !strcmp(it->id, id)) { /* its pictures and name from the title playing now: art kept wrong once (a title cast over another) is put right */
     const char *k[4] = { "name", "poster", "background", "logo" }, *v[4] = { it->name, it->poster, it->background, it->logo };
     for (int i = 0; i < 4; i++) if (v[i][0] && strcmp(js_str(l, k[i], ""), v[i])) { cJSON_DeleteItemFromObjectCaseSensitive(l, k[i]); cJSON_AddStringToObject(l, k[i], v[i]); } }
+  if (!js_str(l, "name", "")[0]) { /* (#166: never leave a midway movie nameless so lib_cw_items never drops it) */
+    lib_fill_art(l, it && it->type[0] ? it->type : js_str(l, "type", "movie"), id, 0);
+    if (!js_str(l, "name", "")[0]) set_str(l, "name", id);
+  }
   if (js_bool(l, "removed", 0) && !js_bool(l, "temp", 0) && to > 0) { set_bool(l, "temp", 1); fprintf(stderr, "[lib] %s: out of the library and watched again: back in Continue Watching\n", id); } /* (as the official apps: watched again, it is in Continue Watching, still not in the library) */
   char iso[40]; now_iso(iso, sizeof iso);
+  if (to > 0 && !(dur > 0 && to > dur * 0.96)) { cJSON_DeleteItemFromObjectCaseSensitive(s, "flaggedWatched"); cJSON_AddNumberToObject(s, "flaggedWatched", 0); } /* (#166: rewatching a previously watched movie midway clears stale watched flag) */
   cJSON_DeleteItemFromObjectCaseSensitive(s, "timeOffset"); cJSON_AddNumberToObject(s, "timeOffset", to); cJSON_DeleteItemFromObjectCaseSensitive(s, "duration"); cJSON_AddNumberToObject(s, "duration", dur);
   cJSON_DeleteItemFromObjectCaseSensitive(s, "video_id"); cJSON_AddStringToObject(s, "video_id", vid ? vid : ""); cJSON_DeleteItemFromObjectCaseSensitive(s, "lastWatched"); cJSON_AddStringToObject(s, "lastWatched", iso);
   /* kept here every time; sent to the account at most once a minute, and at a pause, the close and the end

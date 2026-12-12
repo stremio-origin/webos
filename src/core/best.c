@@ -243,12 +243,13 @@ const char *best_pref_lang_code(char *out, size_t cap) {
   const char *au = store_get("defaultAudioTrack", "");
   if (au && *au && strcmp(au, "orig") != 0 && lang_index(au) >= 0) { snprintf(out, cap, "%s", au); return out; }
   const char *ui3 = ui_to_lang3(i18n_lang());
-  if (*ui3 && lang_index(ui3) >= 0) { snprintf(out, cap, "%s", ui3); return out; }
+  if (*ui3 && strcmp(ui3, "eng") != 0 && lang_index(ui3) >= 0) { snprintf(out, cap, "%s", ui3); return out; } /* (#10: prefer non-English UI or subtitle language for HUN/local quick filter chip before falling back to eng) */
   const char *su = store_get("subsLang", "");
   if (su && *su && strcmp(su, "eng") != 0) {
     char s0[8] = ""; size_t k = 0; while (su[k] && su[k] != ',' && k + 1 < sizeof s0) { s0[k] = su[k]; k++; } s0[k] = 0;
     if (lang_index(s0) >= 0) { snprintf(out, cap, "%s", s0); return out; }
   }
+  if (*ui3 && lang_index(ui3) >= 0) { snprintf(out, cap, "%s", ui3); return out; }
   return out;
 }
 #else

@@ -1182,7 +1182,9 @@ void app_tick_behind(float dt) {
    when that is on, else the title page); a title not in Continue Watching (or another episode of it): its page. Only
    once Home is there with nothing over it, after the start's Who's watching, so it plays as the person chosen */
 static void launch_link_tick(void) {
-  if (!launchLink[0] || !app_splash_done || SCR != SCR_HOME || app_overlay || player_open() || !whos_start_done() || whos_is_open() || welcome_is_open()) return;
+  if (!launchLink[0] || !app_splash_done || !whos_start_done() || whos_is_open() || welcome_is_open()) return;
+  if (player_open()) { player_close(); return; } /* (#168: relaunch while playing closes player cleanly and opens the target next frame) */
+  if (app_overlay) app_overlay_close();
   char t[400]; snprintf(t, sizeof t, "%s", launchLink + 18); launchLink[0] = 0; char *id = strchr(t, '/'); if (!id) return; *id++ = 0; char *vid = strchr(id, '/'); if (vid) *vid++ = 0; if (!*t || !*id) return;
   ItemList cw; memset(&cw, 0, sizeof cw); int n = lib_cw_items(&cw), done = 0;
   for (int i = 0; i < n && !done; i++) { const Item *it = &cw.items[i]; if (strcmp(it->id, id) || (vid && *vid && strcmp(it->videoId, vid))) continue;
@@ -1235,15 +1237,16 @@ void app_ambient_guide(int mode) { ambGuide = mode; }
 /* the phone's words landed: the glows surge in towards the middle and spring back */
 void app_glow_kick(void) { orbs_pulse(ORB_PHONE, 1); }
 static void ambient_draw(void) {
+  const char *ag = store_get("ambientGlow", "subtle");
+  if (!strcmp(ag, "off") && !ambGuide) return; /* (#12: respect ambientGlow = off on Settings/Search UI screens too) */
   int srch = SCR == SCR_SEARCH && !ambGuide, want = SCR == SCR_SET || srch || ambGuide == 1; Orbs *o = orbs_app();
   if (want && !ambIn) { ambIn = 1; if (ambA.v < 0.02f) orbs_place(o, srch, 4); } /* arriving: out of the middle, wide, to their corners */
   if (!want) ambIn = 0;
   tween_to(&ambA, want ? 1 : 0, want ? 0.45f : 0.42f, EASE_CSS_EASE); tween_tick(&ambA, DT);
   if (ambA.v <= 0.001f) return;
-  /* coming in or going: quick and plain to see; between the two pages: a slow glide; going, they rush in towards the
-     middle and spread as they fade, melting into the next page's colours */
   orbs_step(o, (float)DT, srch, want ? 1 : 5, want ? (ambA.v < 0.98f ? 7.5f : 2.6f) : 8.0f);
-  orbs_draw(o, ambA.v);
+  float mul = !strcmp(ag, "vivid") ? 1.2f : 1.0f;
+  orbs_draw(o, clampf(ambA.v * mul, 0, 1));
 }
 /* the glows, small, for the glass over the pages that have them (Settings, Search, the guide): made in the tick, they move */
 static GfxTarget ambT; static int ambTOk = -1, ambTFresh;

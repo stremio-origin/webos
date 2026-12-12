@@ -103,6 +103,7 @@ int settings_player_choices(const char *k, const char **v, const char **lb, int 
   static const Opt DSO[] = { { "0.1", "0.1 s" }, { "0.25", "0.25 s" }, { "0.5", "0.5 s" }, { "1.0", "1.0 s" } };
   static const Opt DMO[] = { { "0", "Off" }, { "15", "15%" }, { "30", "30%" }, { "45", "45%" } };
   static const Opt WNO[] = { { "off", "Off" }, { "warm", "Warm" }, { "candle", "Candle" } };
+  static const Opt AGO[] = { { "off", "Off" }, { "subtle", "Subtle" }, { "vivid", "Vivid" } };
   static const Opt SLPO[] = { { "0", "Off" }, { "15", "15 min" }, { "30", "30 min" }, { "60", "60 min" }, { "90", "90 min" }, { "ep", "End of episode" } };
   static const Opt TZO[] = { { "off", "Off" }, { "UTC", "UTC" }, { "UTC-8", "UTC-8" }, { "UTC-5", "UTC-5" }, { "UTC-3", "UTC-3" }, { "UTC+1", "UTC+1" }, { "UTC+2", "UTC+2" }, { "UTC+3", "UTC+3" }, { "UTC+5:30", "UTC+5:30" }, { "UTC+8", "UTC+8" }, { "UTC+9", "UTC+9" }, { "UTC+10", "UTC+10" } };
   static const Opt LSO[] = { { "0", "Auto" }, { "30", "30s" }, { "60", "60s" }, { "85", "85s" }, { "120", "120s" } };
@@ -110,7 +111,7 @@ int settings_player_choices(const char *k, const char **v, const char **lb, int 
   static const Opt BLO[] = { { "0", "Off" }, { "2", "2 episodes" }, { "3", "3 episodes" }, { "5", "5 episodes" } };
   static const Opt WPO[] = { { "80", "80%" }, { "85", "85%" }, { "90", "90%" }, { "95", "95%" } };
   static const struct { const char *k; const Opt *o; int n; const char *d; } PL[] = {
-    { "seekStep", SEEK, 5, "10" }, { "seekLongStep", LSO, 5, "0" }, { "aspectMode", ASPECT, 3, "fit" }, { "playerPtr", OO, 2, "false" },
+    { "seekStep", SEEK, 5, "10" }, { "seekLongStep", LSO, 5, "0" }, { "aspectMode", ASPECT, 3, "fit" }, { "ambientGlow", AGO, 3, "subtle" }, { "playerPtr", OO, 2, "false" },
     { "skipIntro", SKIPO, 3, "auto" }, { "watchedPct", WPO, 4, "90" }, { "nextCard", NC, 2, "large" },
     { "bingeWatch", OO, 2, "true" }, { "nextCountdown", NCO, 5, "10" }, { "bingeLimit", BLO, 4, "0" },
     { "subtitleSize", SIZES, 11, "2" }, { "subsColor", COLORS, 3, "#ffffff" }, { "subsOutlineColor", OUTL, 2, "#000000" },
