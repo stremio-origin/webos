@@ -22,7 +22,7 @@ int main(int argc, char **argv) {
   const sbd_api *A = ((const sbd_api *(*)(void))dlsym(h, "sbd_get"))();
   long rss0 = rss_kb(); in = fopen(argv[2], "rb"); fseeko(in, 0, SEEK_END); long long size = ftello(in);
   int fl = (getenv("NOINDEX") ? SBD_NOINDEX : 0) | (getenv("DV81") ? SBD_DV81 : 0) | (getenv("COPYAUDIO") ? SBD_COPYAUDIO : 0); /* (the modes, from the environment) */
-  char err[200]; SbdSrc *s = A->open(rd, NULL, size, getenv("AUDIO") ? atoi(getenv("AUDIO")) : -1, fl, 2.0, NULL, err, sizeof err); if (!s) { fprintf(stderr, "open: %s\n", err); return 1; }
+  char err[200]; SbdSrc *s = A->open(rd, NULL, size, getenv("AUDIO") ? atoi(getenv("AUDIO")) : -1, fl, 2.0, NULL, NULL, err, sizeof err); if (!s) { fprintf(stderr, "open: %s\n", err); return 1; }
   const sbd_info *i = A->info(s); printf("opening read %.1f MB\n", readBytes / 1048576.0);
   printf("%s | %s %dx%d, %s %dch -> %dch, %.1f s, %d segments, indexed %d, Dolby Vision %d -> %d | %s\n", A->version(), i->vcodec, i->width, i->height, i->acodec, i->inCh, i->outCh, i->dur, i->nseg, i->indexed, i->dvIn, i->dvOut, i->path);
   char p[1024]; snprintf(p, sizeof p, "%s/index.m3u8", argv[3]); FILE *m = fopen(p, "w"); fprintf(m, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-PLAYLIST-TYPE:VOD\n");

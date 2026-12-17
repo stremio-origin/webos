@@ -224,11 +224,21 @@ static int rss_mb(void) {
   FILE *f = fopen("/proc/self/statm", "r"); long a = 0, b = 0; if (f) { if (fscanf(f, "%ld %ld", &a, &b) != 2) b = 0; fclose(f); } return (int)(b * (sysconf(_SC_PAGESIZE) / 1024) / 1024);
 #endif
 }
-typedef struct Conv { unsigned id; int ord, flags, state, refs, running; volatile int stop, dead; char err[160]; Reader rd; SbdSrc *src; sbd_info info; pthread_mutex_t runMu; double t0; } Conv;
+typedef struct CmvPolicy { atomic_int value; int refs; } CmvPolicy;
+static CmvPolicy *playPolicy; /* owned by playback and each converter, refs under mu */
+static void policy_unref(CmvPolicy *p) { if (p && !--p->refs) free(p); }
+void hls_conv_new_playback(void) { pthread_mutex_lock(&mu); policy_unref(playPolicy); playPolicy = NULL; pthread_mutex_unlock(&mu); }
+typedef struct Conv { CmvPolicy *policy; unsigned id; int ord, flags, state, refs, running; volatile int stop, dead; char err[160]; Reader rd; SbdSrc *src; sbd_info info; HlsCmvStats cmv; pthread_mutex_t runMu; double t0; } Conv;
 static Conv *conv; static unsigned convN; /* the current one, under mu */
+void hls_conv_cmv_stats(HlsCmvStats *out) {
+  pthread_mutex_lock(&mu);
+  *out = conv && (conv->flags & SBD_CMV40) ? conv->cmv : (HlsCmvStats){0};
+  if (conv && conv->policy) out->policy = atomic_load(&conv->policy->value);
+  pthread_mutex_unlock(&mu);
+}
 static void conv_unref(Conv *c) { /* the last holder frees it (the run in progress, the opening thread, the current slot) */
   pthread_mutex_lock(&mu); int last = --c->refs == 0; pthread_mutex_unlock(&mu); if (!last) return;
-  if (c->src) D->close(c->src); lanes_join(&c->rd); net_range_free(c->rd.net); for (int k = 1; k < LANES; k++) net_range_free(c->rd.lane[k]); free(c->rd.ring); pthread_mutex_destroy(&c->runMu); free(c);
+  if (c->src) D->close(c->src); lanes_join(&c->rd); net_range_free(c->rd.net); for (int k = 1; k < LANES; k++) net_range_free(c->rd.lane[k]); free(c->rd.ring); pthread_mutex_destroy(&c->runMu); pthread_mutex_lock(&mu); policy_unref(c->policy); pthread_mutex_unlock(&mu); free(c);
 }
 static Conv *conv_get(unsigned id) { pthread_mutex_lock(&mu); Conv *c = conv && conv->id == id ? conv : NULL; if (c) c->refs++; pthread_mutex_unlock(&mu); return c; }
 static void *conv_open(void *a) {
@@ -241,7 +251,7 @@ static void *conv_open(void *a) {
   if (!c->rd.net || !c->rd.ring) snprintf(err, sizeof err, "out of memory");
   else if (!dts_load()) snprintf(err, sizeof err, "no converter library");
   else { unsigned char b1; if (rd_read(&c->rd, 0, &b1, 1) < 1) snprintf(err, sizeof err, "the file can't be read"); /* (its first bytes, and its size with them) */
-    else s = D->open(rd_read, &c->rd, c->rd.size, c->ord, c->flags, 2.0, &c->dead, err, sizeof err); }
+    else s = D->open(rd_read, &c->rd, c->rd.size, c->ord, c->flags, 2.0, &c->dead, c->policy ? &c->policy->value : NULL, err, sizeof err); }
   pthread_mutex_lock(&mu);
   if (s) { c->src = s; c->info = *D->info(s); c->state = 1; } else { c->state = -1; snprintf(c->err, sizeof c->err, "%s", err[0] ? err : "failed"); }
   pthread_mutex_unlock(&mu);
@@ -254,9 +264,14 @@ void hls_conv_start(const char *url, int audioOrd, int flags) {
   hls_conv_stop();
   pthread_mutex_lock(&mu); paceN = 0; paceLen = paceWall = paceRead = 0; pthread_mutex_unlock(&mu);
   Conv *c = calloc(1, sizeof *c); if (!c) return;
-  snprintf(c->rd.url, sizeof c->rd.url, "%s", url); c->rd.size = -1; c->running = -100; c->ord = audioOrd; c->flags = (flags & HC_NOINDEX ? SBD_NOINDEX : 0) | (flags & HC_DV81 ? SBD_DV81 : 0) | (flags & HC_COPYAUDIO ? SBD_COPYAUDIO : 0); c->refs = 2; c->t0 = mono_s(); pthread_mutex_init(&c->runMu, NULL);
+  snprintf(c->rd.url, sizeof c->rd.url, "%s", url); c->rd.size = -1; c->running = -100; c->ord = audioOrd; c->flags = (flags & HC_NOINDEX ? SBD_NOINDEX : 0) | (flags & HC_DV81 ? SBD_DV81 : 0) | (flags & HC_COPYAUDIO ? SBD_COPYAUDIO : 0) | (flags & HC_CMV40 ? SBD_CMV40 : 0) | (flags & HC_CMV40_AUTO ? SBD_CMV40_AUTO : 0); c->refs = 2; c->t0 = mono_s(); pthread_mutex_init(&c->runMu, NULL);
   if (!start()) { c->state = -1; snprintf(c->err, sizeof c->err, "no local server"); }
-  pthread_mutex_lock(&mu); c->id = ++convN; conv = c; pthread_mutex_unlock(&mu);
+  pthread_mutex_lock(&mu); if (c->flags & SBD_CMV40_AUTO) {
+    if (!playPolicy) { playPolicy = calloc(1, sizeof *playPolicy); if (playPolicy) { atomic_init(&playPolicy->value, CMV_PENDING); playPolicy->refs = 1; } }
+    if (playPolicy) { c->policy = playPolicy; c->policy->refs++; }
+    else { c->state = -1; snprintf(c->err, sizeof c->err, "no memory for DV policy"); }
+  }
+  c->id = ++convN; conv = c; pthread_mutex_unlock(&mu);
   if (c->state < 0) { conv_unref(c); return; }
   pthread_t t; if (pthread_create(&t, NULL, conv_open, c)) { c->state = -1; snprintf(c->err, sizeof c->err, "thread"); conv_unref(c); return; } pthread_detach(t);
 }
@@ -304,12 +319,20 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
   {
     sbd_stats st; char err[160] = ""; c->rd.stop = &c->stop;
     int r = D->run(c->src, seg, from, fd_write, &fd, &c->stop, &st, err, sizeof err);
-    if (r == 0) send_all(fd, "0\r\n\r\n", 5); /* (a run cut short ends without it: the player sees it incomplete) */
+    int complete = r == 0 && send_all(fd, "0\r\n\r\n", 5); /* the final chunk must also have been sent */
+    if (c->flags & SBD_CMV40) {
+      pthread_mutex_lock(&mu);
+      if (complete) {
+        c->cmv.appended += st.cmvAdded; c->cmv.unchanged += st.cmvKept; c->cmv.failed += st.cmvFailed; c->cmv.completed++;
+      } else c->cmv.incomplete++;
+      pthread_mutex_unlock(&mu);
+    }
     c->rd.stop = &c->dead;
     if (seg >= 0 && r == 0) { pthread_mutex_lock(&mu); paceN++; paceLen += D->seg_dur(c->src, seg); paceWall += st.wall; paceRead += st.readWait; pthread_mutex_unlock(&mu); } /* (the pace: was the converter ahead of real time, and what held it) */
     if (seg < 0) fprintf(stderr, "[dts] stream from %.0f s: %s, %.1f MB, cpu %.1f s over %.0f s\n", from, r == 0 ? "to the end" : r == -2 ? "stopped" : err, st.bytes / 1048576.0, st.cpu, st.wall);
     else fprintf(stderr, "[dts] segment %d%s: %.1f-%.1f s, %s, %.0f KB, cpu %.0f ms, wall %.0f ms (reading %.0f), queue %.1f MB, %d MB\n", seg, st.fresh ? " (seek)" : "", D->seg_start(c->src, seg), D->seg_start(c->src, seg) + D->seg_dur(c->src, seg),
                  r == 0 ? "done" : r == -2 ? "stopped" : err, st.bytes / 1024.0, st.cpu * 1000, st.wall * 1000, st.readWait * 1000, st.peakQueue / 1048576.0, rss_mb());
+    if (st.cmvFailed || (st.cmvAdded + st.cmvKept > 0 && (seg <= 0 || st.fresh))) fprintf(stderr, "[dv] CMv4.0 segment %d: %ld appended, %ld native/unchanged, %ld failed (original mapping fallback)\n", seg, st.cmvAdded, st.cmvKept, st.cmvFailed);
     if (st.rpuBad || (seg <= 0 && st.rpuOk)) fprintf(stderr, "[dv] segment %d: %ld RPUs converted, %ld left out, %ld enhancement-layer units dropped\n", seg, st.rpuOk, st.rpuBad, st.elDropped);
   }
   pthread_mutex_lock(&mu); c->running = -100; pthread_mutex_unlock(&mu);

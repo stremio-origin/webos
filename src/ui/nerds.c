@@ -23,7 +23,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
-#define NL 18
+#define NL 24
 static char lines[NL][2][120]; static int nlines;
 static double cpuSum; static int cpuN, lastCalls, lastQuads; static Uint32 readAt;
 static volatile long long diskData, diskFree, diskTotal; static volatile int diskBusy; static Uint32 diskAt;
@@ -77,7 +77,7 @@ static void refresh(void) {
   static const char *SN[] = { "sign-in", "home", "discover", "library", "title", "similar", "search", "settings" };
   add("screen", "%s · %d requests", (unsigned)SCR < 8 ? SN[SCR] : "?", net_pending());
   Uint32 up = SDL_GetTicks() / 1000; add("app", "%s · up %u:%02u:%02u", update_current(), up / 3600, up / 60 % 60, up % 60);
-  if (player_open()) { char pl[6][120]; int n = player_nerd_lines(pl, 6);
+  if (player_open()) { char pl[11][120]; int n = player_nerd_lines(pl, 11);
     for (int i = 0; i < n; i++) { char *sp = strstr(pl[i], "  "); if (sp) { *sp = 0; add(pl[i], "%s", sp + 2); } else add("", "%s", pl[i]); } }
 }
 void nerds_draw(void) {
@@ -85,7 +85,7 @@ void nerds_draw(void) {
   Uint32 now = SDL_GetTicks();
   if (!diskBusy && (!diskAt || now - diskAt > 15000)) { diskAt = now; diskBusy = 1; diskData = diskData ? diskData : -1; pthread_t t; if (pthread_create(&t, NULL, disk_job, NULL)) diskBusy = 0; else pthread_detach(t); }
   if (!readAt || now - readAt >= 1000) { readAt = now; refresh(); }
-  const float W = 560, LW = 120, PAD = 18, LH = 30; float h = PAD * 2 + 34 + nlines * LH, x = SB_W - 40 - W, y = 104;
+  const float W = player_open() ? 690 : 560, LW = 130, PAD = 18, LH = 30; float h = PAD * 2 + 34 + nlines * LH, x = SB_W - 40 - W, y = 104;
   int rtl = app_rtl(); if (rtl) x = 40;
   if (player_open()) { x = rtl ? SB_W - 40 - W : 40; y = 40; } /* (in the player: the free top corner, away from its clock and its trays) */
   gfx_rrect(x, y, W, h, 18, RGBA(8, 8, 12, 214)); gfx_ring(x, y, W, h, 18, 1, WHITE_A(36));
