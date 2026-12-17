@@ -38,7 +38,7 @@ static void widths(void) {
 }
 const char *xline_wait(WlSlot *s, unsigned gen, const char *real, int calm, WlStep step, WlAct act, int binge) {
   { static int checked; if (!checked && getenv("SB_WAITWIDTH")) { checked = 1; widths(); } }
-  static WlHist hist; time_t tt = time(NULL); struct tm lt; localtime_r(&tt, &lt);
+  static WlHist hist; time_t tt = time(NULL); struct tm lt; app_localtime(tt, &lt);
   WlCtx c; memset(&c, 0, sizeof c); c.step = step; c.act = act; c.binge = binge; c.plat = wl_platform(plat_device_name()); c.brand = plat_wait_brand();
   c.hour = lt.tm_hour; c.wday = lt.tm_wday; c.rnd = (unsigned)(app_now() * 1000) * 2654435761u;
   const char *lg = i18n_lang(); int was = s->shown; const char *r = wl_slot(s, gen, app_now(), real, calm, &c, &hist, tr, !lg || !*lg || !strcmp(lg, "en"));

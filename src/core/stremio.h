@@ -18,6 +18,7 @@ typedef struct {
   char videoId[SB_VID]; float progress, left; int cw;
   int ep; char epName[256];      /* an episode card on a title page: its menu offers the streams */
   int newEp; double airAt;       /* Continue Watching: new episodes out since it was watched; Upcoming: when it airs */
+  int anime, aliasMatch;
   int shape;                     /* the addon's posterShape: 0 poster (2:3), 1 landscape (16:9), 2 square (#116) */
 } Item;
 typedef struct { Item *items; int n; int total; /* total: the metas in the answer (a page may hold more than kept); -1: the source did not answer */ } ItemList;
@@ -25,9 +26,10 @@ typedef struct { Item *items; int n; int total; /* total: the metas in the answe
 /* url: the first page as asked (also the cache's name); path: the address before the extra part, extra: what the
    first page is asked with (a required property's first option, or none), skip: the catalog takes "skip" (pages) */
 #include "core/addons.h"
-typedef struct { char title[96], type[16], url[SB_ADDON_REQ + 256], key[48], path[SB_ADDON_REQ], extra[200], okey[16], q[SB_ADDON_Q]; int skip; } CatalogDef; /* key: stable (an installed catalog: h + a hash of addon id, type and catalog id); okey: its old position key (a<addon>_<catalog>), for layouts saved with it */
+typedef struct { char title[96], type[16], url[SB_ADDON_REQ + 256], key[48], path[SB_ADDON_REQ], extra[200], okey[16], q[SB_ADDON_Q]; int skip, top10, round, wide; char search[48]; } CatalogDef; /* top10, round, wide (Stremio Claude): a Top 10 with its ranks, round badges, wide cards */ /* key: stable (an installed catalog: h + a hash of addon id, type and catalog id); okey: its old position key (a<addon>_<catalog>), for layouts saved with it */
 
 int  sb_init(void);
+int  sb_incognito(void);               /* Settings > Playback > Incognito mode: suppress watch history/progress/scrobbling */
 /* ---- account ---- */
 int  sb_signed_in(void);
 const char *sb_auth_key(void);
@@ -51,10 +53,16 @@ cJSON *sb_addons(void);                /* the installed addon list (array), incl
 int  sb_addon_on(const cJSON *addon);  /* not switched off on this TV ("adOn_<key>") */
 unsigned sb_addons_sig(void);                /* the addons on now for the profile in use, as one number (a switch: the rows that depend on them made again) */
 void sb_addon_key(const cJSON *addon, char *out, size_t cap);  /* its manifest id, or its URL */
+/* (Stremio Claude) an addon added by its link (https://.../manifest.json or stremio://...), put last on the account */
+void sb_addon_install(const char *link, void (*cb)(int ok, void *ud), void *ud);
+int  sb_addon_link_ok(const char *link);   /* looks like an addon link */
+const char *sb_addon_last_name(void);      /* the name of the last one added */
 
 /* ---- catalogs ---- */
 int  sb_home_defs(CatalogDef *out, int max);
 int  sb_disc_defs(CatalogDef *out, int max);
+int  sb_type_defs(const char *type, CatalogDef *out, int max);   /* Stremio Claude: the Films / Series tabs, one type by category */
+int  sb_anime_defs(CatalogDef *out, int max);                    /* Stremio Claude: the Anime tab, the installed anime catalogs */
 int  sb_disc_defs_f(CatalogDef *out, int max, const char *type, const char *genre); /* Discover filtered: type "" / movie / series, genre "" for any */
 int  sb_disc_genres(char (*out)[48], int max, const char *type); /* the genres the installed catalogs of that type offer */
 /* cached copy first (cb with cached=1), then the fresh one if it differs; the list is malloc'd for the callback owner */
@@ -92,12 +100,14 @@ typedef struct { char vid[SB_VID]; float pct, leftMin; } CwInfo;
 int  lib_cw_info(const Item *it, CwInfo *out);
 float lib_trakt_resume(const char *id, const char *vid); /* Trakt's pause of that video, the newer than the library's: where (0..1), 0 none */
 int  lib_item_watched(const Item *it);  /* the badge */
+int  lib_series_meta_known(const char *id); /* its episode list is here (memory or disk) to tell the badge by */
 int  lib_is_marked_watched(const Item *it);
 void lib_toggle_watched(const Item *it, const cJSON *videos);
 void lib_set_watched(const Item *it, const cJSON *videos, int on); /* by hand: a film, a show (videoId empty or its id) or an episode; the rules and Continue Watching place in stremio.c */
 void lib_episode_watched(const Item *it, const cJSON *videos); /* it->videoId and every aired one before it watched, the series' place on to the next aired one (videos NULL: the cached list) */
 int  lib_movie_watched(const cJSON *lit);
 int  lib_series_watched(const cJSON *lit, const cJSON *videos);
+int  lib_series_started(const cJSON *lit); /* an episode of it marked watched */
 void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, int n, int on);
 void lib_set_movie_watched(cJSON *lit, int on);
 #define WATCH_MAX 4096 /* the episodes a series' watched marks cover (One Piece is past 1100) */
@@ -110,6 +120,7 @@ cJSON *lib_new_item(const Item *it);
 void lib_save(cJSON *lit);              /* mtime, store, push */
 /* force = push to the account now (pause, close, end); otherwise at most once a minute */
 void lib_set_progress(const char *id, const Item *it, const char *vid, double timeOffsetMs, double durationMs, int force);
+void lib_reset_sync(void);
 void lib_invalidate(void);
 unsigned lib_version(void);             /* bumps on every change: boards rebuild when it moves */
 

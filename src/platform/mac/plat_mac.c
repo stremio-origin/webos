@@ -38,6 +38,7 @@ int plat_map_key(const SDL_KeyboardEvent *e) {
 const char *plat_device_name(void) { return "Mac preview"; }
 
 int plat_text_input(void) { return getenv("SB_NO_TEXTINPUT") ? 0 : 1; } /* SB_NO_TEXTINPUT=1: preview the TV's own keyboard */
+void plat_text_input_start(void) { SDL_StartTextInput(); }
 
 void plat_thread_background(int nice) { (void)nice; }
 int plat_mem_total_mb(void) { return getenv("SB_MEMMB") ? atoi(getenv("SB_MEMMB")) : 0; } /* SB_MEMMB=641: act like a small TV */
@@ -50,6 +51,7 @@ int plat_lifecycle(const SDL_Event *e) {
   return 0;
 }
 const char *plat_ui_locale(void) { return NULL; } /* the Mac preview: $LANG decides */
+int plat_tz_offset_min(void) { return PLAT_TZ_UNKNOWN; } /* (the Mac's own zone is the one its clock means: the library already reads it) */
 char *plat_luna_call(const char *uri, const char *payload, int timeoutMs) { (void)uri; (void)payload; (void)timeoutMs; return NULL; }
 unsigned long plat_luna_subscribe(const char *uri, const char *payload, PlatLunaCb cb, void *ud) { (void)uri; (void)payload; (void)cb; (void)ud; return 0; }
 unsigned long plat_luna_subscribe_app(const char *uri, const char *payload, PlatLunaCb cb, void *ud) { (void)uri; (void)payload; (void)cb; (void)ud; return 0; }
