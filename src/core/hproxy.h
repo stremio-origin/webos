@@ -21,11 +21,17 @@ void hproxy_tap_off(const char *localUrl);                    /* the tap let go 
    (libsbdts: video copied, a profile 7 picture as 8.1, the sound as Dolby Digital or as it is) and served as local HLS: /h/<id>/index.m3u8 and /h/<id>/<n>.ts, or, for a file without a keyframe index,
    one stream /h/<id>/all.ts?t=<seconds>. One conversion at a time; calls for the main thread (the work is on threads) */
 typedef struct { int indexed, outCh, dvIn, dvOut; double dur; char vcodec[16], path[96]; } HlsConvInfo;
-enum { HC_NOINDEX = 1, HC_DV81 = 2, HC_COPYAUDIO = 4 };          /* the file is known to have no Cues; profile 7 as 8.1; the audio track as it is */
+enum { HC_NOINDEX = 1, HC_DV81 = 2, HC_COPYAUDIO = 4, HC_CMV40 = 8, HC_CMV40_AUTO = 16 };          /* the file is known to have no Cues; profile 7 as 8.1; the audio track as it is */
 int  hls_conv_available(void);                                  /* the converter library is installed */
 void hls_conv_start(const char *url, int audioOrd, int flags);  /* audioOrd among the file's audio tracks (-1 the first DTS / TrueHD) */
 int  hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *info); /* 0 opening, 1 ready (url to load), -1 failed (why) */
 void hls_conv_stop(void);
+void hls_conv_new_playback(void); /* reset sticky policy only when a new source opens */
+/* Counts from completed converter runs only, scoped to the current conversion.
+   Re-requested segments can be counted again; these are processed RPUs, not display/frame counts.
+   Incomplete runs are counted separately, never credited as successfully emitted. */
+typedef struct { long appended, unchanged, failed; int completed, incomplete, policy; } HlsCmvStats;
+void hls_conv_cmv_stats(HlsCmvStats *out);
 /* how the conversion kept pace since its start: segments made, their length, the time making them and the part of it
    spent waiting for the source's bytes (seconds) */
 void hls_conv_pace(int *made, double *len, double *wall, double *reading);

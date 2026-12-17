@@ -36,6 +36,7 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <limits.h>
 
 #define API __attribute__((visibility("default")))
 #define QMAX (8u << 20)
@@ -45,6 +46,8 @@
 #define PMT_PID 0x1000 /* the TS writer's first PMT */
 
 extern ptrdiff_t sbdovi_to81(const uint8_t *src, size_t len, uint8_t *dst, size_t cap); /* tools/dovi: one RPU for 8.1, its size or -1 */
+
+extern ptrdiff_t sbdovi_cmv40(const uint8_t *src, size_t len, uint8_t *dst, size_t cap, int to81, int policy, int *status);
 
 typedef struct QE { AVPacket *p; double t; int seg, has; struct QE *next; } QE;   /* t: decode time (s); has: decode time known */
 typedef struct { QE *h, *t; size_t bytes; int n; } Q;
@@ -62,7 +65,7 @@ struct SbdSrc {
   int vEof, aEof, needKey; double keyAt;
   int64_t grid; int gridOn; double audioFrom;
   size_t peak; sbd_stats *st;
-  int copyA, dv81; uint8_t desc[16]; int descLen; /* desc: the video's PMT descriptors (Dolby Vision), descLen 0 none */
+  int copyA, dv81, cmv40; atomic_int *cmvPolicy; uint8_t desc[16]; int descLen; /* desc: the video's PMT descriptors (Dolby Vision), descLen 0 none */
   uint8_t *nal; size_t nalCap; uint8_t tsb[188 * 2]; int tsc; uint8_t *wb; int wbCap;
 };
 
@@ -97,32 +100,85 @@ static void q_push(SbdSrc *s, Q *q, AVPacket *p, double t, int seg, int has) {
 static AVPacket *q_pop(Q *q) { QE *e = q->h; if (!e) return NULL; q->h = e->next; if (!q->h) q->t = NULL; q->bytes -= e->p->size; q->n--; AVPacket *p = e->p; av_free(e); return p; }
 static void q_clear(Q *q) { AVPacket *p; while ((p = q_pop(q))) av_packet_free(&p); }
 
-/* ---- Dolby Vision 7 -> 8.1: one frame in start-code form ----
-   Every NAL unit of the base layer is copied; type 63 (the enhancement layer, as profile 7 interleaves it in one track)
-   and anything with a nonzero layer id are left out; type 62 (the RPU) is rewritten. 1 done (*out, *on: the frame, its
-   size; 0 when nothing is left), 0 not start-code data (the frame goes as it is) */
+/* ---- Dolby Vision RPU processing in Annex B packets ----
+   P7 -> 8.1 drops enhancement-layer units, as before. CMv4.0 append alone
+   changes only UNSPEC62 RPUs and retains original start codes and all other
+   bytes. No partial packet is returned on a buffer failure. */
 static const uint8_t *next_sc(const uint8_t *p, const uint8_t *e, int *len) {
-  for (; p + 3 <= e; p++) { if (p[0] || p[1]) continue; if (p[2] == 1) { *len = 3; return p; } if (p + 4 <= e && !p[2] && p[3] == 1) { *len = 4; return p; } }
+  for (; e - p >= 3; p++) {
+    if (p[0] || p[1]) continue;
+    if (p[2] == 1) { *len = 3; return p; }
+    if (e - p >= 4 && !p[2] && p[3] == 1) { *len = 4; return p; }
+  }
   *len = 0; return e;
 }
+static int nal_reserve(SbdSrc *s, size_t need) {
+  if (need > INT_MAX) return 0;
+  if (need <= s->nalCap) return 1;
+  size_t cap = s->nalCap <= INT_MAX / 2 ? s->nalCap * 2 : INT_MAX;
+  if (cap < need) cap = need;
+  uint8_t *nb = av_realloc(s->nal, cap);
+  if (!nb) return 0;
+  s->nal = nb; s->nalCap = cap; return 1;
+}
 static int dv_frame(SbdSrc *s, const uint8_t *b, int n, int *on) {
+  if (n < 3) return 0;
   const uint8_t *e = b + n; int sl; const uint8_t *p = next_sc(b, e, &sl); if (!sl) return 0;
-  size_t need = (size_t)n + 4096; if (need > s->nalCap) { uint8_t *nb = av_realloc(s->nal, need); if (!nb) return 0; s->nal = nb; s->nalCap = need; }
-  size_t o = 0;
+  if (!nal_reserve(s, (size_t)n + 4096)) return 0;
+  size_t o = 0; int changed = s->dv81;
+  long rok = 0, rbad = 0, el = 0, added = 0, kept = 0, failed = 0;
+  if (!s->dv81 && p > b) { o = (size_t)(p - b); memcpy(s->nal, b, o); }
   while (p < e) {
-    const uint8_t *u = p + sl; int nl; const uint8_t *q = next_sc(u, e, &nl); size_t ul = (size_t)(q - u);
-    if (ul >= 2) {
-      int type = (u[0] >> 1) & 63, layer = ((u[0] & 1) << 5) | (u[1] >> 3);
-      if (type == 63 || layer) s->st->elDropped++;
-      else if (type == 62) {
-        if (s->nalCap - o < 4) break; memcpy(s->nal + o, "\0\0\0\1", 4);
-        ptrdiff_t k = sbdovi_to81(u, ul, s->nal + o + 4, s->nalCap - o - 4);
-        if (k > 0) { o += 4 + (size_t)k; s->st->rpuOk++; } else s->st->rpuBad++;  /* (the frame goes without it) */
-      } else { if (s->nalCap - o < ul + 4) break; memcpy(s->nal + o, "\0\0\0\1", 4); memcpy(s->nal + o + 4, u, ul); o += 4 + ul; }
+    const uint8_t *u = p + sl; int nl; const uint8_t *q = next_sc(u, e, &nl);
+    size_t ul = (size_t)(q - u), prefix = s->dv81 ? 4 : (size_t)sl;
+    if (ul < 2) {
+      if (s->dv81) { p = q; sl = nl; continue; }
+      /* preserve malformed/empty units in append-only mode */
     }
+    int type = ul >= 2 ? (u[0] >> 1) & 63 : -1;
+    int layer = ul >= 2 ? ((u[0] & 1) << 5) | (u[1] >> 3) : 0;
+    if (s->dv81 && (type == 63 || layer)) { el++; p = q; sl = nl; continue; }
+    size_t extra = type == 62 && !layer ? 4096 : 0;
+    if (prefix + extra > (size_t)INT_MAX - o ||
+        ul > (size_t)INT_MAX - o - prefix - extra) return 0;
+    if (!nal_reserve(s, o + prefix + ul + extra)) return 0;
+    if (s->dv81) memcpy(s->nal + o, "\0\0\0\1", 4);
+    else memcpy(s->nal + o, p, prefix);
+    ptrdiff_t k = 0;
+    if (type == 62 && !layer && s->cmv40) {
+      int policy = s->cmvPolicy ? atomic_load(s->cmvPolicy) : CMV_APPEND;
+      if (policy < 0) kept++;
+      else {
+        int status = -1;
+        k = sbdovi_cmv40(u, ul, s->nal + o + prefix, s->nalCap - o - prefix, s->dv81,
+                         s->cmvPolicy ? (policy == CMV_PENDING ? 1 : 2) : 0, &status);
+        if (s->cmvPolicy) {
+          int next = k < 0 ? CMV_UNKNOWN : status == 2 ? CMV_L2 : status == 3 ? CMV_NATIVE : status == 4 ? CMV_UNKNOWN : CMV_APPEND;
+          int prior = atomic_load(s->cmvPolicy);
+          while (prior >= 0 && prior != next && !atomic_compare_exchange_weak(s->cmvPolicy, &prior, next)) {}
+          if (atomic_load(s->cmvPolicy) < 0) {
+            /* A retired converter can still be finishing a packet. Never reactivate a blocked policy. */
+            if (status == 1) k = 0;
+            if (prior >= 0 && next < 0) fprintf(stderr, "[dv] auto append disabled (%d) for the rest of playback\n", next);
+          }
+        }
+        if (k < 0) failed++;
+        else if (status == 1 && k > 0) added++;
+        else kept++;
+      }
+    }
+    if (type == 62 && s->dv81) {
+      /* Append failure must still permit the ordinary P7 conversion. */
+      if (k <= 0) k = sbdovi_to81(u, ul, s->nal + o + prefix, s->nalCap - o - prefix);
+      if (k > 0) { o += prefix + (size_t)k; rok++; }
+      else rbad++;
+    } else if (k > 0) { o += prefix + (size_t)k; changed = 1; }
+    else { memcpy(s->nal + o + prefix, u, ul); o += prefix + ul; }
     p = q; sl = nl;
   }
-  *on = (int)o; return 1;
+  s->st->rpuOk += rok; s->st->rpuBad += rbad; s->st->elDropped += el;
+  s->st->cmvAdded += added; s->st->cmvKept += kept; s->st->cmvFailed += failed;
+  *on = (int)o; return changed;
 }
 /* the descriptors for the video's entry: the DOVI registration, then the Dolby Vision video stream descriptor (version
    1.0, profile, level, RPU / enhancement layer / base layer present, the base layer's compatibility) */
@@ -171,7 +227,7 @@ static void dts_assign(SbdSrc *s, int final) {
 static int seg_at(SbdSrc *s, double t) { int a = 0, z = s->nseg - 1; while (a < z) { int m = (a + z + 1) / 2; if (s->seg[m] <= t + EPS) a = m; else z = m - 1; } return a; }
 static void video_out(SbdSrc *s, AVPacket *p) {
   if (p->pts == AV_NOPTS_VALUE) p->pts = p->dts; if (p->pts == AV_NOPTS_VALUE) { av_packet_free(&p); return; }
-  if (s->dv81) { int on = 0; /* profile 7 -> 8.1: the frame rewritten into a packet of its own */
+  if (s->dv81 || s->cmv40) { int on = 0; /* optional metadata rewrite, video slices unchanged */
     if (dv_frame(s, p->data, p->size, &on)) { if (!on) { av_packet_free(&p); return; }
       if (on > p->size) { if (av_grow_packet(p, on - p->size) < 0) { av_packet_free(&p); return; } } else av_shrink_packet(p, on);
       if (av_packet_make_writable(p) < 0) { av_packet_free(&p); return; } memcpy(p->data, s->nal, (size_t)on); } }
@@ -303,9 +359,9 @@ static void src_free(SbdSrc *s) {
   free(s->seg); free(s);
 }
 static int cmp_d(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
-static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int flags, double segTarget, volatile int *stop, char *err, int errn) {
+static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int flags, double segTarget, volatile int *stop, atomic_int *cmvPolicy, char *err, int errn) {
   SbdSrc *s = calloc(1, sizeof *s); if (!s) { snprintf(err, errn, "out of memory"); return NULL; }
-  s->rd = rd; s->ud = ud; s->size = size; s->stop = stop; s->next = -1; s->vi = s->ai = -1; av_log_set_level(getenv("SB_DTS_AVLOG") ? AV_LOG_WARNING : AV_LOG_FATAL); /* (SB_DTS_AVLOG=1: the library's own warnings) */
+  s->cmvPolicy = cmvPolicy; s->rd = rd; s->ud = ud; s->size = size; s->stop = stop; s->next = -1; s->vi = s->ai = -1; av_log_set_level(getenv("SB_DTS_AVLOG") ? AV_LOG_WARNING : AV_LOG_FATAL); /* (SB_DTS_AVLOG=1: the library's own warnings) */
   int r; unsigned char *b = av_malloc(IOBUF);
   s->io = b ? avio_alloc_context(b, IOBUF, 0, s, io_read, NULL, io_seek) : NULL; s->ic = avformat_alloc_context();
   if (!s->io || !s->ic) { av_free(b); snprintf(err, errn, "out of memory"); goto fail; }
@@ -332,7 +388,9 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
     if (dv && V->codecpar->codec_id == AV_CODEC_ID_HEVC && dv->rpu_present_flag && dv->bl_present_flag) {
       s->info.dvIn = dv->dv_profile;
       if (dv->dv_profile == 7 && (flags & SBD_DV81)) { s->dv81 = 1; s->info.dvOut = 8; dv_desc(s, 8, dv->dv_level, 1); }   /* 8.1: an HDR10 base */
-      else if ((dv->dv_profile == 8 || dv->dv_profile == 5) && !dv->el_present_flag) { s->info.dvOut = dv->dv_profile; dv_desc(s, dv->dv_profile, dv->dv_level, dv->dv_bl_signal_compatibility_id); } } }
+      else if ((dv->dv_profile == 8 || dv->dv_profile == 5) && !dv->el_present_flag) { s->info.dvOut = dv->dv_profile; dv_desc(s, dv->dv_profile, dv->dv_level, dv->dv_bl_signal_compatibility_id); }
+      s->cmv40 = !!(flags & SBD_CMV40) && (s->dv81 || s->info.dvOut == 5 || s->info.dvOut == 8); } }
+  if ((flags & SBD_CMV40) && !s->cmv40) { snprintf(err, errn, "not an eligible Dolby Vision picture for CMv4.0 append"); goto fail; }
   if ((flags & SBD_DV81) && !s->dv81) { snprintf(err, errn, "not a Dolby Vision profile 7 picture"); goto fail; }
   if (flags & SBD_COPYAUDIO) { /* the track as it is: one the TS writer can carry */
     enum AVCodecID c = A->codecpar->codec_id;
@@ -375,6 +433,7 @@ index:
   s->info.indexed = indexed; s->info.nseg = s->nseg; s->info.width = V->codecpar->width; s->info.height = V->codecpar->height;
   s->info.inCh = A->codecpar->ch_layout.nb_channels; s->info.outKbps = s->enc ? (int)(s->enc->bit_rate / 1000) : (int)(A->codecpar->bit_rate / 1000);
   snprintf(s->info.vcodec, sizeof s->info.vcodec, "%s", avcodec_get_name(V->codecpar->codec_id)); snprintf(s->info.acodec, sizeof s->info.acodec, "%s", avcodec_get_name(A->codecpar->codec_id));
+  if (s->cmv40) fprintf(stderr, "[dv] CMv4.0 safe append enabled (profile %d)\n", s->info.dvIn);
   { char pic[40] = ""; if (s->dv81) snprintf(pic, sizeof pic, "Dolby Vision 7 as 8.1, "); else if (s->info.dvOut) snprintf(pic, sizeof pic, "Dolby Vision %d, ", s->info.dvOut);
     if (s->copyA) snprintf(s->info.path, sizeof s->info.path, "%s%s %d ch copied", pic, avcodec_get_name(A->codecpar->codec_id), s->info.outCh);
     else snprintf(s->info.path, sizeof s->info.path, "%s%s decoded, AC3 %s %d kb/s", pic, A->codecpar->codec_id == AV_CODEC_ID_DTS ? "DTS core" : "TrueHD 5.1", s->info.outCh >= 6 ? "5.1" : "2.0", s->info.outKbps); }
