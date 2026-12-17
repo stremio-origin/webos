@@ -10,6 +10,7 @@
 #include "core/hit.h"
 #include "core/i18n.h"
 #include "core/httpd.h"
+#include "core/stremio.h"
 #include "core/tmdb.h"
 #include "core/trakt.h"
 #include <stdio.h>
@@ -110,6 +111,22 @@ void qrcard_show(const QrCardOpts *o) {
 }
 
 /* ---- the ready-made cards ---- */
+/* (Stremio Claude) Settings > Addons > Add an addon: the phone page; each link sent is added to the account */
+static struct { void (*cb)(int, void *); void *ud; int seq, busy, added; } ad;
+static void addon_done(int ok, void *ud) { (void)ud; ad.busy = 0;
+  if (ok) { ad.added++; char m[200]; snprintf(m, sizeof m, T("Added: %s"), sb_addon_last_name()); toast(m, 2600, NULL); }
+  else toast(T("Couldn\xe2\x80\x99t add this addon: check its link"), 3200, NULL); }
+static int addon_check(void *ud) { (void)ud; char l[4096]; int s = httpd_addon_link(ad.seq, l, sizeof l);
+  if (s > ad.seq && !ad.busy) { ad.seq = s; ad.busy = 1; toast(T("Adding the addon\xe2\x80\xa6"), 1500, NULL); sb_addon_install(l, addon_done, NULL); }
+  return 0; } /* open for more until Back */
+static void addon_closed(void *ud) { (void)ud; void (*cb)(int, void *) = ad.cb; ad.cb = NULL; if (cb) cb(ad.added, ad.ud); }
+void qrcard_show_addon(void (*onClose)(int added, void *ud), void *ud) {
+  char url[600]; httpd_url("/addon", url, sizeof url);
+  QrCardOpts o; memset(&o, 0, sizeof o);
+  o.title = T("Add an addon"); o.sub = T("Scan with your phone and paste the addon\xe2\x80\x99s link (manifest.json or stremio://)"); o.url = url;
+  o.check = addon_check; o.onClose = addon_closed;
+  qrcard_show(&o); ad.cb = onClose; ad.ud = ud; ad.added = 0; ad.busy = 0; ad.seq = httpd_addon_link(0, NULL, 0);
+}
 static struct { void (*cb)(int, void *); void *ud; unsigned gen; } tm;
 /* the TV notices the key by itself: one saved from the phone since the card opened (a key that was there
    already does not close the card before the new one is in) */
@@ -143,4 +160,31 @@ void qrcard_show_trakt(void (*onClose)(int hasKey, void *ud), void *ud) {
   o.check = trakt_check; o.doneTitle = T("Id saved"); o.doneSub = T("Ratings, their spread and people\xe2\x80\x99s comments now come from Trakt"); o.doneHold = 1.6f;
   o.onClose = trakt_closed;
   qrcard_show(&o); tk.cb = onClose; tk.ud = ud; tk.gen = trakt_generation();
+}
+/* (Stremio Claude) Settings > Proxy: the proxy's address from the phone; onClose(has, ud) once it is closed */
+#include "core/netproxy.h"
+static struct { void (*cb)(int, void *); void *ud; unsigned gen; } pk;
+static int proxy_check(void *ud) { (void)ud; netproxy_take(); return netproxy_generation() != pk.gen; }
+static void proxy_closed(void *ud) { (void)ud; netproxy_take(); void (*cb)(int, void *) = pk.cb; pk.cb = NULL; if (cb) cb(netproxy_addr()[0] != 0, pk.ud); }
+void qrcard_show_proxy(void (*onClose)(int has, void *ud), void *ud) {
+  char url[600]; httpd_url("/proxy", url, sizeof url);
+  QrCardOpts o; memset(&o, 0, sizeof o);
+  o.title = T("Proxy"); o.sub = T("Scan with your phone and paste the address of your proxy"); o.url = url;
+  o.check = proxy_check; o.doneTitle = T("Proxy saved"); o.doneSub = T("Addons blocked here now go through it"); o.doneHold = 1.6f;
+  o.onClose = proxy_closed;
+  qrcard_show(&o); pk.cb = onClose; pk.ud = ud; pk.gen = netproxy_generation();
+}
+/* Settings > Keys > Watched history on MDBList: the MDBList key page; onClose(hasKey, ud) once it is closed */
+#include "core/mdblist.h"
+static struct { void (*cb)(int, void *); void *ud; unsigned gen; } mk;
+static int mdblist_check(void *ud) { (void)ud; return mdblist_on() && mdblist_generation() != mk.gen; }
+static void mdblist_closed(void *ud) { (void)ud; void (*cb)(int, void *) = mk.cb; mk.cb = NULL; if (cb) cb(mdblist_on(), mk.ud); }
+void qrcard_show_mdblist(void (*onClose)(int hasKey, void *ud), void *ud) {
+  mdblist_on(); /* the MDBList side ready to take the key from the phone */
+  char url[600]; httpd_url("/mdblist", url, sizeof url);
+  QrCardOpts o; memset(&o, 0, sizeof o);
+  o.title = T("Watched history on MDBList"); o.sub = T("Scan with your phone and paste your MDBList API key. The page says where to get it"); o.url = url;
+  o.check = mdblist_check; o.doneTitle = T("Key saved"); o.doneSub = T("What you watch and mark now goes to MDBList too"); o.doneHold = 1.6f;
+  o.onClose = mdblist_closed;
+  qrcard_show(&o); mk.cb = onClose; mk.ud = ud; mk.gen = mdblist_generation();
 }

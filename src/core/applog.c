@@ -335,7 +335,7 @@ static char *share_snapshot(void) {
     snprintf(l, sizeof l, "%s (%s) · %s · %s · %s · %s\n", cJSON_IsString(nm) ? nm->valuestring : "?", cJSON_IsString(id) ? id->valuestring : "?", res[0] ? res : "-", ty[0] ? ty : "-", sb_addon_on(ad) ? "on" : "off", sb_host_class(cJSON_IsString(tu) ? tu->valuestring : ""));
     b_add(&b, l); n++; }
   if (!n) b_add(&b, "(none)\n");
-  static const char *const K[][2] = { { "subsLang", "eng" }, { "subsMode", "all" }, { "subtitleSize", "2" }, { "subsPosPct", "8" }, { "subsAssStyle", "styled" }, { "defaultAudioTrack", "orig" }, { "dtsMode", "auto" },
+  static const char *const K[][2] = { { "subsLang", "eng" }, { "subsMode", "smart" }, { "subtitleSize", "2" }, { "subsPosPct", "8" }, { "subsAssStyle", "styled" }, { "defaultAudioTrack", "orig" }, { "dtsMode", "auto" },
     { "aspectMode", "fit" }, { "autoBest", "false" }, { "bingeWatch", "true" }, { "nextCard", "large" }, { "skipIntro", "auto" }, { "seekStep", "10" }, { "seekPreviews", "true" }, { "showChapters", "true" },
     { "p2pTcpOnly", "auto" }, { "playFromHome", "false" }, { "homeStyle", "0" }, { "trailerPlace", "bg" }, { "uiLang", "auto" }, { "crashReports", "" } };
   b_add(&b, "\n== settings not at their defaults ==\n"); int d = 0;

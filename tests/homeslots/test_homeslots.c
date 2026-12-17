@@ -11,6 +11,7 @@
 Uint32 SDL_GetTicks(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (Uint32)(t.tv_sec * 1000 + t.tv_nsec / 1000000); }
 void plat_thread_background(int n) { (void)n; }
 int live_type(const char *t) { return t && (!strcmp(t, "tv") || !strcmp(t, "channel")); }
+static int kidsNow; int kids_on(void) { return kidsNow; } /* (a child's profile: no Live TV, no For you, no live catalog) */
 static int fails, checks;
 #define CHECK(c, m) do { checks++; if (!(c)) { fails++; printf("FAIL %s\n", m); } } while (0)
 static CatalogDef D[4];
@@ -22,6 +23,7 @@ int main(void) {
   HomeSlot s[10]; int n;
   n = home_slots(s, 10, D, 4, 1); CHECK(!strcmp(order(s, n), "cw,up,fy*,live,c:hAAA,c:hBBB,c:hDDD"), "default: cw, up, For you (off), live, the catalogs (a live one held by the live row)");
   n = home_slots(s, 10, D, 4, 0); CHECK(!strcmp(order(s, n), "cw,up,fy*,c:hAAA,c:hBBB,c:hCCC,c:hDDD"), "no live row: a live catalog is a row of its own");
+  kidsNow = 1; n = home_slots(s, 10, D, 4, 1); CHECK(!strcmp(order(s, n), "cw,up,c:hAAA,c:hBBB,c:hDDD"), "a child's profile: no Live TV, no For you, no live catalog"); kidsNow = 0;
   store_set("homeLayout", "{\"o\":[\"c:hDDD\",\"cw\",\"live\",\"up\",\"c:hAAA\"],\"h\":[\"up\"]}");
   n = home_slots(s, 10, D, 4, 1); CHECK(!strcmp(order(s, n), "c:hDDD,cw,live,up*,fy*,c:hAAA,c:hBBB"), "saved order and hidden; one not saved goes after the row it follows");
   store_set("homeLayout", "{\"o\":[\"c:a2_0\",\"cw\",\"up\",\"live\",\"c:a0_0\"],\"h\":[\"c:a0_1\"]}");

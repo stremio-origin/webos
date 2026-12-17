@@ -13,6 +13,7 @@
 #include "core/scrobble.h"
 #include "core/trakt.h"
 #include "core/app.h"
+#include "core/kids.h"
 #include "platform/plat.h"
 #include <SDL2/SDL.h>
 #include <pthread.h>
@@ -25,7 +26,7 @@
 static unsigned ver = 1;
 unsigned taste_version(void) { return ver; }
 static double wall(void) { return (double)time(NULL); }
-static int today(void) { time_t t = time(NULL); struct tm lt; localtime_r(&t, &lt); return (lt.tm_year + 1900) * 1000 + lt.tm_yday; }
+static int today(void) { time_t t = time(NULL); struct tm lt; app_localtime(t, &lt); return (lt.tm_year + 1900) * 1000 + lt.tm_yday; }
 static long day_n(double t) { return (long)((t + 0) / 86400.0); }
 static int imdb_id(const char *id) { if (!id || strncmp(id, "tt", 2) || strlen(id) >= 16 || strlen(id) < 7) return 0; for (const char *p = id + 2; *p; p++) if (*p < '0' || *p > '9') return 0; return 1; }
 static void show_of(const char *id, char *out, size_t cap) { snprintf(out, cap, "%s", id ? id : ""); char *c = strchr(out, ':'); if (c) *c = 0; } /* an episode's show */
@@ -71,7 +72,7 @@ static int dev_kind(void) {
 static double lastAct;
 /* what came just before (this device): {"t": ended at, "e": 1 film finished, 2 episode finished, 3 dropped, "s": the show, "n": its episodes this sitting, "sd": a series' last episode watched at, "ft": a film finished at} */
 static void ctx_now(TcCtx *c, double now) {
-  memset(c, 0, sizeof *c); time_t t = (time_t)now; struct tm lt; localtime_r(&t, &lt); c->hour = lt.tm_hour; c->wday = lt.tm_wday; c->dev = dev_kind(); c->gapH = 999; c->seriesDoneDays = 999;
+  memset(c, 0, sizeof *c); time_t t = (time_t)now; struct tm lt; app_localtime(t, &lt); c->hour = lt.tm_hour; c->wday = lt.tm_wday; c->dev = dev_kind(); c->gapH = 999; c->seriesDoneDays = 999;
   const cJSON *L = store_node("tasteLast"); double te = js_num(L, "t", 0);
   if (te > 0) { c->gapH = (float)((now - te) / 3600.0); if (c->gapH < 3) { c->prevEnd = (int)js_num(L, "e", 0); c->sitting = (int)js_num(L, "n", 0); } }
   double sd = js_num(L, "sd", 0); if (sd > 0) c->seriesDoneDays = (float)((now - sd) / 86400.0);
@@ -165,7 +166,7 @@ static Job *snapshot(void) {
   const cJSON *r; double now = wall(); cJSON_ArrayForEach(r, store_node("tasteRest")) if (js_num(r, "z", 0) > now) nex = excl_add(j->excl, nex, maxS, r->string);
   TgInput *in = &j->in; in->seeds = j->seeds; in->nseeds = nseed; in->excl = (const char (*)[16])j->excl; in->nexcl = nex; in->quiet = j->quiet; in->nquiet = nq; in->now = now;
   lang2(store_get("defaultAudioTrack", ""), in->langs[0]); lang2(store_get("subsLang", ""), in->langs[1]); lang2(i18n_lang(), in->langs[2]); in->nlangs = 3;
-  { time_t t = (time_t)now; struct tm lt; localtime_r(&t, &lt); in->month = lt.tm_mon + 1; in->mday = lt.tm_mday; }
+  { time_t t = (time_t)now; struct tm lt; app_localtime(t, &lt); in->month = lt.tm_mon + 1; in->mday = lt.tm_mday; }
   { static TcStart st[400]; int n = starts_load(st, 400); TcCtx c; ctx_now(&c, now); float sum = 0; int k = 0; const cJSON *ss = starts(); (void)ss;
     for (const cJSON *e = starts() ? starts()->child : NULL; e; e = e->next) { if (cJSON_GetArraySize(e) < 14) continue; int h = (int)cJSON_GetArrayItem(e, 3)->valuedouble, rt = (int)cJSON_GetArrayItem(e, 13)->valuedouble; if (rt > 0 && abs(h - c.hour) <= 1) { sum += rt; k++; } }
     in->prefMin = k >= 3 ? sum / k : 0; (void)n; }
@@ -418,7 +419,7 @@ static void fill_item(Item *it, const Pick *p) {
   sb_fill_item(it, m, p->ty == 's' ? "series" : "movie"); cJSON_Delete(m); }
 static int lib_watched_now(const char *id) { cJSON *l = lib_get(id); const cJSON *s = js_obj(l, "state"); return js_num(s, "overallTimeWatched", 0) > 5 * 60000.0 || js_num(s, "timesWatched", 0) > 0; }
 int taste_row(ItemList *out, int max) {
-  memset(out, 0, sizeof *out); if (!SB_TASTE_ROW) return 0; TasteMoment M; taste_moment(&M); out->items = calloc((size_t)max + 1, sizeof(Item)); if (!out->items) return 0;
+  memset(out, 0, sizeof *out); if (!SB_TASTE_ROW || kids_on()) return 0; /* (Stremio Claude: a child's profile sees children's titles only, never these picks) */ TasteMoment M; taste_moment(&M); out->items = calloc((size_t)max + 1, sizeof(Item)); if (!out->items) return 0;
   int mood = M.chosen > TMD_FORYOU && M.chosen < TMD_MORE ? M.chosen : 0;
   /* For you: a specific call's title first */
   if (!mood && M.call == 1) { ItemList cw; if (lib_cw_items(&cw) > 0) for (int i = 0; i < cw.n && !out->n; i++) { if (strcmp(cw.items[i].type, "series") || taste_hidden(cw.items[i].id) || strcmp(cw.items[i].id, callId)) continue; out->items[out->n++] = cw.items[i]; } itemlist_clear(&cw); }
@@ -475,7 +476,7 @@ static void *sim_worker(void *a) {
   if (fc.n) { pthread_mutex_lock(&gmu); cJSON *sv = tg_save(&g, 1500); char *t = cJSON_PrintUnformatted(sv); cJSON_Delete(sv); if (t) { cache_write(graph_key(), (const unsigned char *)t, strlen(t)); free(t); } pthread_mutex_unlock(&gmu); }
   fprintf(stderr, "[taste] more like this: %d requests, %d titles\n", fc.n, s->np); tg_free(&g); __sync_synchronize(); s->done = 1; return NULL; }
 void taste_similar(const char *type, const char *id, TasteSimCb cb, void *ud) {
-  if (!SB_TASTE_MORE || !id || !imdb_id(id) || !tmdb_has_key()) { cb(NULL, ud); return; }
+  if (!SB_TASTE_MORE || !id || !imdb_id(id) || !tmdb_has_key() || kids_on()) { cb(NULL, ud); return; }
   int slot = -1; for (int i = 0; i < 4; i++) if (!sims[i]) { slot = i; break; } if (slot < 0) { cb(NULL, ud); return; }
   SimJob *s = calloc(1, sizeof *s); snprintf(s->type, sizeof s->type, "%s", type ? type : "movie"); snprintf(s->id, sizeof s->id, "%s", id); s->cb = cb; s->ud = ud; s->tierv = tier();
   s->seeds = calloc(2001, sizeof(TasteSeed)); const cJSON *m; cJSON_ArrayForEach(m, marks()) if (s->nseeds < 2000 && m->string && js_num(m, "m", 0) == 1) { snprintf(s->seeds[s->nseeds].id, 16, "%s", m->string); s->seeds[s->nseeds].w = -3; s->nseeds++; }

@@ -1,5 +1,6 @@
 #include "core/scrobble.h"
 #include "core/trakt.h"
+#include "core/mdblist.h"
 #include "core/net.h"
 #include "core/store.h"
 #include "core/stremio.h"
@@ -118,7 +119,7 @@ void scrobble_init(void) {
 }
 int scrobble_state(void) { if (!A.inited) scrobble_init(); return A.state; }
 const char *scrobble_user(void) { return A.user; }
-int scrobble_on(void) { return scrobble_state() == TRAKT_LINKED && strcmp(store_get("traktScrobble", "true"), "false") != 0; }
+int scrobble_on(void) { return scrobble_state() == TRAKT_LINKED && strcmp(store_get("traktScrobble", "true"), "false") != 0 && strcmp(store_get("incognito", "false"), "true") != 0; } /* (Stremio Claude: Incognito tells Trakt nothing) */
 
 /* ---- connecting with a device code ---- */
 static struct { int on, busy, done, over; unsigned tok; char device[160], code[24], url[160], err[160]; double interval, until, nextAt; void (*cb)(int, void *); void *ud; } L;
@@ -212,6 +213,7 @@ static void acct_check(void) {
 }
 void scrobble_tick(void) {
   if (!A.inited) scrobble_init();
+  mdblist_tick(); /* (MDBList's own queue: told the same, Trakt connected or not) */
   acct_check();
   if (due() && !A.refreshing && mono() >= A.retryAt) refresh_now();
   if (!qn || inFlight || A.refreshing) return;
@@ -222,7 +224,8 @@ void scrobble_tick(void) {
   inFlight = 1; if (!net_post_hdr_t(url, j->body, "application/json", h, 20000, on_sent, NULL)) { inFlight = 0; j->notBefore = now + 15; }
 }
 
-/* ---- the player's item, followed ---- */
+/* ---- the player's item, followed (for Trakt, MDBList or both) ---- */
+static int track_on(void) { return scrobble_on() || mdblist_on(); }
 static struct { char key[160]; cJSON *media; int sent, jumped; /* sent: 0 nothing yet, 1 started, 2 paused */ double playingSince, lastPos, lastAt, lastDur, lastProg; } C;
 static cJSON *media_of(const ScrobbleItem *it) { /* Trakt's object for it, NULL when it can't be named */
   const char *id = it->id ? it->id : ""; cJSON *ids = cJSON_CreateObject();
@@ -238,20 +241,22 @@ static cJSON *media_of(const ScrobbleItem *it) { /* Trakt's object for it, NULL 
 }
 static double prog(double pos, double dur) { double p = dur > 0 ? pos / dur * 100 : 0; return p < 0 ? 0 : p > 100 ? 100 : (double)((int)(p * 100)) / 100; }
 static void send(int kind, double p) {
-  if (!C.media) return; cJSON *b = cJSON_Duplicate(C.media, 1); cJSON_AddNumberToObject(b, "progress", p); q_add(kind, C.key, b); C.lastProg = p;
+  if (!C.media) return; cJSON *b = cJSON_Duplicate(C.media, 1); cJSON_AddNumberToObject(b, "progress", p);
+  if (mdblist_on()) mdblist_scrobble(KIND[kind], b); /* (MDBList: the same, a copy) */
+  if (scrobble_on()) q_add(kind, C.key, b); else cJSON_Delete(b); C.lastProg = p;
   fprintf(stderr, "[trakt] %s at %.1f %%\n", KIND[kind], p);
 }
 static void item_end(double pos, double dur, int ended) {
-  if (C.media && scrobble_on()) { double p = ended ? 100 : prog(pos, dur);
+  if (C.media && track_on()) { double p = ended ? 100 : prog(pos, dur);
     if (C.sent || p >= 80) { if (p >= 1) send(J_STOP, p); } } /* (under 1 %: Trakt ignores it; never started and not near the end: nothing to say) */
   cJSON_Delete(C.media); memset(&C, 0, sizeof C);
 }
 void scrobble_player(const ScrobbleItem *it, int state, double pos, double dur) {
   if (!it || !it->id || !it->type) return;
   char key[160]; snprintf(key, sizeof key, "%s|%s|%d|%d", it->type, it->id, it->season, it->episode);
-  if (strcmp(key, C.key)) { if (C.key[0]) item_end(C.lastPos, C.lastDur, 0); snprintf(C.key, sizeof C.key, "%s", key); C.media = scrobble_on() && dur > 0 && dur < 1e7 ? media_of(it) : NULL; C.lastPos = pos; C.lastAt = mono(); } /* another item (the next episode in the same player) */
-  if (!C.media) { if (scrobble_on() && dur > 0 && dur < 1e7) C.media = media_of(it); if (!C.media) return; } /* (its length known a moment after it opens) */
-  if (!scrobble_on()) return;
+  if (strcmp(key, C.key)) { if (C.key[0]) item_end(C.lastPos, C.lastDur, 0); snprintf(C.key, sizeof C.key, "%s", key); C.media = track_on() && dur > 0 && dur < 1e7 ? media_of(it) : NULL; C.lastPos = pos; C.lastAt = mono(); } /* another item (the next episode in the same player) */
+  if (!C.media) { if (track_on() && dur > 0 && dur < 1e7) C.media = media_of(it); if (!C.media) return; } /* (its length known a moment after it opens) */
+  if (!track_on()) return;
   double now = mono(), expect = C.lastPos + (state == 1 ? now - C.lastAt : 0);
   if (C.sent == 1 && (pos - expect > JUMP || expect - pos > JUMP)) C.jumped = 1; /* a seek (it usually passes through buffering): said once it plays again */
   if (state == 1) {

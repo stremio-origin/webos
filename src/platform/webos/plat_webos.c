@@ -6,6 +6,10 @@
 #include "core/applog.h"
 #include "cJSON.h"
 #include <SDL2/SDL_webOS.h>
+#ifndef SDL_VIDEO_DRIVER_WAYLAND
+#define SDL_VIDEO_DRIVER_WAYLAND 1 /* (the SDK's SDL is built without it; the TV's is Wayland: its window's wl_display) */
+#endif
+#include <SDL2/SDL_syswm.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +18,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dlfcn.h>
+#include <time.h>
 
 static char assetDir[1024], dataDir[1024], devName[160];
 /* the folder takes a new file (a mount can be read-only, a folder another user's) */
@@ -33,6 +38,7 @@ void plat_pre_init(const char *appId) {
   if (!getenv("XDG_RUNTIME_DIR")) setenv("XDG_RUNTIME_DIR", "/tmp/xdg", 1);
   SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_BACK, "true");
   SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_EXIT, "true");
+  SDL_SetHint(SDL_HINT_WEBOS_CURSOR_SLEEP_TIME, "86400000"); /* Stremio Claude: a day; only Back puts the pointer away (5 s made it vanish a second after it came out) */ /* the TV's own pointer sleeps after 5 s still, as the app puts it away (left unset, 5 minutes; a TV whose SDL does not know it ignores it) */
   char *base = SDL_GetBasePath(); /* from /proc/self/exe: inside the jail, the jail's own path to the app */
   snprintf(assetDir, sizeof assetDir, "%sassets", base ? base : "./");
   /* the app's writable folder, kept across updates where the install allows it. The first that takes a file:
@@ -115,6 +121,21 @@ int plat_map_key(const SDL_KeyboardEvent *e) {
 const char *plat_device_name(void) { return devName; }
 
 int plat_text_input(void) { return 0; } /* the remote has no keyboard: the app draws one */
+/* measured on a 50UP78003LB (webOS 6.5.3, SDL 2.0.10): its WebOSShowScreenKeyboard makes a new registry, reads it back
+   with one wl_display_dispatch and then activates a text model with the seat and the factory the registry was to bind,
+   in a block malloc left as it was. An event already queued (the remote's OK let go) is dispatched instead: the factory
+   stays NULL (a crash at wl_proxy_marshal on NULL) or the seat stays garbage (a crash on a wild address). A roundtrip
+   just before leaves nothing queued, so its dispatch waits for the registry's answer */
+void plat_text_input_start(void) {
+  static int (*roundtrip)(void *); static int looked;
+  if (!looked) { looked = 1; void *h = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_NOLOAD); /* (SDL's own load: never a second copy) */
+    if (h) *(void **)(&roundtrip) = dlsym(h, "wl_display_roundtrip"); if (!roundtrip) fprintf(stderr, "[kbd] no wl_display_roundtrip: the system keyboard as before\n"); }
+  SDL_Window *w = SDL_GetKeyboardFocus(); if (!w) w = SDL_GetWindowFromID(1);
+  SDL_SysWMinfo info; SDL_zero(info); SDL_GetVersion(&info.version); /* (the TV's SDL version: an older SDL refuses a newer header's) */
+  if (roundtrip && w && SDL_GetWindowWMInfo(w, &info) && info.subsystem == SDL_SYSWM_WAYLAND && info.info.wl.display) roundtrip(info.info.wl.display);
+  else fprintf(stderr, "[kbd] no Wayland display (%s): the system keyboard as before\n", SDL_GetError());
+  SDL_StartTextInput();
+}
 
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -142,6 +163,42 @@ int plat_lifecycle(const SDL_Event *e) {
   if (in && away) { away = 0; fprintf(stderr, "[life] back in front (%d/%d)\n", e->type, e->type == SDL_WINDOWEVENT ? e->window.event : 0); return 1; }
   return 0;
 }
+/* ---- the clock's offset: the TV's own, not the C library's ---- */
+/* Time & Date is the TV's settings service: it hands out the offset its own clock panel is drawn with, and keeps the
+   zone file it reads (/var/luna/preferences/localtime, written with the city picked). The C library reads the image's
+   (/etc/localtime), which a firmware can leave a rules change behind: a zone that dropped DST then prints an hour out
+   in every app of this kind while the panel itself is right (#169). Asked once, before the first clock is drawn; a
+   change of city reaches the app through the subscription, so the clock follows Settings without a relaunch */
+static int tzOff = PLAT_TZ_UNKNOWN, tzAsked;
+static int libc_off_min(void) { /* what the library alone would print: the two side by side in the log are the report */
+  time_t t = time(NULL); struct tm l, g; localtime_r(&t, &l); gmtime_r(&t, &g);
+  int d = ((l.tm_hour * 60 + l.tm_min) - (g.tm_hour * 60 + g.tm_min)) % 1440;
+  if (d > 720) d -= 1440; if (d < -720) d += 1440; return d; }
+static int tz_parse(const cJSON *j) { /* the wall time it draws with, against the epoch: the offset, whatever shape "offset" comes in */
+  const cJSON *lt = j ? cJSON_GetObjectItemCaseSensitive(j, "localtime") : NULL, *u = j ? cJSON_GetObjectItemCaseSensitive(j, "utc") : NULL;
+  if (cJSON_IsObject(lt) && cJSON_IsNumber(u)) {
+    const cJSON *Y = cJSON_GetObjectItemCaseSensitive(lt, "year"), *M = cJSON_GetObjectItemCaseSensitive(lt, "month"), *D = cJSON_GetObjectItemCaseSensitive(lt, "day");
+    const cJSON *h = cJSON_GetObjectItemCaseSensitive(lt, "hour"), *mi = cJSON_GetObjectItemCaseSensitive(lt, "minute"), *s = cJSON_GetObjectItemCaseSensitive(lt, "second");
+    if (cJSON_IsNumber(Y) && cJSON_IsNumber(M) && cJSON_IsNumber(D) && cJSON_IsNumber(h) && cJSON_IsNumber(mi) && cJSON_IsNumber(s)) {
+      struct tm t; memset(&t, 0, sizeof t);
+      t.tm_year = Y->valueint - 1900; t.tm_mon = M->valueint - 1; t.tm_mday = D->valueint;
+      t.tm_hour = h->valueint; t.tm_min = mi->valueint; t.tm_sec = s->valueint;
+      double d = ((double)timegm(&t) - u->valuedouble) / 60.0; int v = (int)(d < 0 ? d - 0.5 : d + 0.5);
+      if (v >= -12 * 60 && v <= 14 * 60) return v; } }
+  const cJSON *o = j ? cJSON_GetObjectItemCaseSensitive(j, "offset") : NULL; /* (a build that gives the offset alone, in minutes) */
+  return cJSON_IsNumber(o) && o->valueint >= -12 * 60 && o->valueint <= 14 * 60 ? o->valueint : PLAT_TZ_UNKNOWN; }
+static void tz_reply(const char *payload, void *ud) {
+  (void)ud; cJSON *j = payload ? cJSON_Parse(payload) : NULL; int v = tz_parse(j); cJSON_Delete(j);
+  if (v != PLAT_TZ_UNKNOWN && v != tzOff) { tzOff = v; fprintf(stderr, "[tz] the TV's offset now: %+d min\n", v); } }
+int plat_tz_offset_min(void) {
+  if (!tzAsked) { tzAsked = 1;
+    char *r = plat_luna_call("luna://com.webos.service.systemservice/time/getSystemTime", "{}", 1200);
+    cJSON *j = r ? cJSON_Parse(r) : NULL; free(r); tzOff = tz_parse(j); cJSON_Delete(j);
+    int c = libc_off_min();
+    if (tzOff == PLAT_TZ_UNKNOWN) fprintf(stderr, "[tz] the TV's offset: no answer, the library's %+d min alone\n", c);
+    else fprintf(stderr, "[tz] the TV's offset: %+d min, the library's: %+d min%s\n", tzOff, c, tzOff != c ? " (the clock takes the TV's)" : "");
+    if (tzOff != PLAT_TZ_UNKNOWN) plat_luna_subscribe("luna://com.webos.service.systemservice/time/getSystemTime", "{\"subscribe\":true}", tz_reply, NULL); }
+  return tzOff; }
 /* Settings > Language "Auto": the TV's UI language, from its settings service, as the system apps read it */
 const char *plat_ui_locale(void) {
   static char loc[24]; static int asked;

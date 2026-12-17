@@ -216,7 +216,7 @@ static void topbar(int cur, float pill, float setF, float searchF, float libPing
   gfx_rrect(cornX + cornW / 2 - 0.75f, 50 - 14, 1.5f, 28, 0.75f, WHITE_A(56));
   corner(1, searchF, pkG); corner(0, setF, pkS);
   /* the clock: its pill as the bar's (the time centred in it) */
-  { float W0 = clock_w(), right = SB_W - (40 + 18), px = right - W0 - 18, pw = W0 + 36; char tm[16]; time_t now = time(NULL); struct tm lt; localtime_r(&now, &lt); app_fmt_hm(lt.tm_hour, lt.tm_min, tm, sizeof tm);
+  { float W0 = clock_w(), right = SB_W - (40 + 18), px = right - W0 - 18, pw = W0 + 36; char tm[16]; time_t now = time(NULL); struct tm lt; app_localtime(now, &lt); app_fmt_hm(lt.tm_hour, lt.tm_min, tm, sizeof tm);
     wglass(px, 50 - 34, pw, 68, 34, 0.85f, 3); float tw = text_width(tm, CLK_PX, 600, -0.6f); text_draw(tm, right - W0 + (W0 - tw) / 2, 50 - text_line_height(CLK_PX) / 2.0f, CLK_PX, 600, WHITE_A(230), -0.6f, 0, ALIGN_LEFT); }
   lglass_light(0);
 }
@@ -560,7 +560,7 @@ static void osd(float a, const char *fb, const char *peers, float usbLit) {
   gfx_rrect_v(0, H * 0.44f, W0, H * 0.56f * 0.54f, 0, BLACK_A(0), BLACK_A(140)); gfx_rrect_v(0, H * 0.44f + H * 0.56f * 0.54f, W0, H * 0.56f * 0.46f, 0, BLACK_A(140), BLACK_A(224)); gfx_rrect_v(0, 0, W0, 240, 0, BLACK_A(140), BLACK_A(0));
   app_clock_draw(W0 - 64, 46, 1);
   { static char s[64]; static long sMin = -1; static unsigned sLg; time_t et = time(NULL) + 38 * 60 + 41; /* (38:41 left, as the bar says) */
-    if ((long)(et / 60) != sMin || sLg != i18n_gen()) { sMin = (long)(et / 60); sLg = i18n_gen(); struct tm tm; localtime_r(&et, &tm); char e[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, e, sizeof e); snprintf(s, sizeof s, "%s", T1("Ends at {t}", "t", e)); text_upper(s, sizeof s); }
+    if ((long)(et / 60) != sMin || sLg != i18n_gen()) { sMin = (long)(et / 60); sLg = i18n_gen(); struct tm tm; app_localtime(et, &tm); char e[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, e, sizeof e); snprintf(s, sizeof s, "%s", T1("Ends at {t}", "t", e)); text_upper(s, sizeof s); }
     text_draw(s, W0 - 64, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(178), 1.6f, 0, ALIGN_RIGHT); }
   if (peers) { float tw = text_width(peers, 24, 600, 0), w = 16 + 10 + 12 + tw + 20 + 4;
     lglass_shell(72, 52, w, 46, 23, RGBA(10, 12, 22, 150), 1); gfx_circle(72 + 2 + 16 + 5, 52 + 23, 5, RGB(0x4a, 0xde, 0x80));
@@ -1139,7 +1139,7 @@ static int load(void) {
 /* the tour (tour 1) or the version's page, over whatever is on screen */
 static void open_guide(int tour) {
   W.n = 0; W.tour = tour;
-  if (tour) { for (int i = 0; i < NTOUR; i++) { Page *pg = &W.p[W.n++]; memset(pg, 0, sizeof *pg); snprintf(pg->title, sizeof pg->title, "%s", TOUR[i].t); snprintf(pg->lead, sizeof pg->lead, "%s", TOUR[i].l);
+  if (tour) { for (int i = 0; i < NTOUR; i++) { if (TOUR[i].pv == PV_THANKS) continue; /* Stremio Claude: no tip page */ Page *pg = &W.p[W.n++]; memset(pg, 0, sizeof *pg); snprintf(pg->title, sizeof pg->title, "%s", TOUR[i].t); snprintf(pg->lead, sizeof pg->lead, "%s", TOUR[i].l);
       for (int b = 0; b < MAXB && TOUR[i].b[b]; b++) { snprintf(pg->b[b], sizeof pg->b[b], "%s", TOUR[i].b[b]); pg->ic[b] = TOUR[i].ic[b]; pg->nb++; } pg->pv = TOUR[i].pv; pg->ctl = TOUR[i].ctl;
       if (pg->pv == PV_CUSTOM && home_rows_only()) snprintf(pg->b[0], sizeof pg->b[0], "%s", "Arrange rows"); /* (a rows-only face: no layout, colours or trailers to promise; the words its Settings row has) */
       if (pg->pv == PV_YOURKEYS) { int tm = !tmdb_builtin(), tk = !trakt_builtin(); ykOff = 0; /* (a key this build carries is not asked for: its step goes, and the page with both) */
@@ -1160,18 +1160,21 @@ static int env_on(const char *k) { const char *v = getenv(k); return v && *v && 
 /* once Home is up and nothing else is open: the first start ever (the tour), or the first start of a new version */
 /* a guide or the version's page is due (the first start, or a new version): its pictures are got ready from the start */
 static int due = -1;
-static int is_due(void) { if (due < 0) { int has = load(); const char *seen = store_get("whatsNewSeen", ""); due = getenv("SB_GUIDE") || getenv("SB_WHATSNEW") || (!store_get("guideSeen", NULL) && !seen[0]) || (has && strcmp(seen, W.ver)) || tour_due_again(); } return due; }
+static int is_due(void) { if (due < 0 && !getenv("SB_GUIDE") && !getenv("SB_WHATSNEW")) due = 0; /* Stremio Claude: never by itself, straight to Home */
+  if (due < 0) { int has = load(); const char *seen = store_get("whatsNewSeen", ""); due = getenv("SB_GUIDE") || getenv("SB_WHATSNEW") || (!store_get("guideSeen", NULL) && !seen[0]) || (has && strcmp(seen, W.ver)); } return due; }
 int welcome_ready(void) { return !is_due() || W.checked || preload(); }
 void welcome_tick(void) {
   if (W.open || (!W.checked && is_due())) { int r = preload(); static double since; if (!since) since = app_now(); if (!W.open && !r && app_now() - since < 4) return; } /* (kept fresh while it shows; it opens once they are in, 4 s at most) */
   if (W.checked || W.open || !app_splash_done || SCR != SCR_HOME || app_overlay || app_idle() < 1.2f || player_open()) return; /* (a film loading or playing, a phone's too: never the guide over it; it waits for Home) */
   W.checked = 1; if (getenv("SB_STRESS")) return;
+  if (!env_on("SB_GUIDE") && !env_on("SB_WHATSNEW")) return; /* Stremio Claude: no tour, no news page after an update */
   int has = load(), forceG = env_on("SB_GUIDE"), forceW = env_on("SB_WHATSNEW");
   const char *seen = store_get("whatsNewSeen", ""); int first = !store_get("guideSeen", NULL) && !seen[0];
   if (forceG || (!forceW && first)) open_guide(1); else if (has && (forceW || strcmp(seen, W.ver))) { chainTour = !forceW && tour_due_again(); open_guide(0); } else if (tour_due_again()) open_guide(1);
 }
 void welcome_open_now(void) {
-  if (W.checked || W.open || getenv("SB_STRESS") || player_open()) return; /* (a phone's film already starting: the guide waits for Home, welcome_tick) */
+  if (W.checked || W.open || getenv("SB_STRESS")) return;
+  W.checked = 1; return; /* Stremio Claude: after signing in, Home at once (the guide stays in Settings) */
   W.checked = 1; int has = load(); const char *seen = store_get("whatsNewSeen", ""); int first = !store_get("guideSeen", NULL) && !seen[0];
   if (first) open_guide(1); else if (has && strcmp(seen, W.ver)) { chainTour = tour_due_again(); open_guide(0); } else if (tour_due_again()) open_guide(1); else return;
   W.in.on = 0; W.fromSignIn = 1; /* already in: the loading fades off it, its glows carrying on */

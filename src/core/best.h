@@ -27,6 +27,7 @@ int  best_fmt_avoided(int fmt);
 const char *best_fmt_word(int fmt);     /* "AV1", "HEVC 10-bit"... (for the log) */
 int  best_tv_lacks_dts(void); /* (#43) an LG set of 2025 or later (webOS 25+, its model's year known): no DTS decoder, though it plays the picture without a word */
 int  best_dts_mode(void);   /* Settings > Audio > DTS sound: 0 auto, 1 convert, 2 off (the TV plays it) */
+int  best_tv_lacks_dts(void); /* 1 on sets known to have no DTS decoder (LG 2025 and later, webOS release 10+) */
 /* asks once (two luna calls on a worker, then kept); cb on the main thread, at once when already known */
 void best_caps_probe(void (*cb)(const TvCaps *c, void *ud), void *ud);
 
@@ -35,11 +36,13 @@ void best_ctx(void);
 void best_tv_configs(char *snd, size_t sc, char *pic, size_t pc); /* the TV's model configs on sound and on picture, as it lists them ("?" none to say) */                    /* "[ctx] tv": the TV's abilities and lessons, for the reports (on a change) */
 double best_net_mbps(void);            /* the last measured speed, 0 = never measured */
 int  best_speed_busy(void);
+int  best_speed_bg(void);              /* 1 when a silent background speed test is running */
 double best_speed_live(void);          /* the running test's speed so far in Mbps (0 before it has one) */
 double best_speed_since(void);         /* seconds since the running test began (-1 when none runs) */
-/* three parallel downloads for about 7 s on workers; cb(ok, mbps) on the main thread. Does nothing (and never
-   calls cb) while a test runs, as the helper's endpoint did */
+/* six parallel downloads for about 7 s on workers; cb(ok, mbps) on the main thread. If a background test is
+   already running, best_speed_run promotes it to foreground and delivers cb when it finishes. */
 void best_speed_run(void (*cb)(int ok, double mbps, void *ud), void *ud);
+void best_speed_run_bg(void);          /* silent background measurement on app launch (never locks UI) */
 void best_speed_cancel(void);          /* stops the downloads; cb is not called */
 
 int  best_on(void);                    /* the setting */
@@ -55,6 +58,7 @@ const Stream *best_pick(const Stream *const *list, int n, double durMin, const T
 int  best_dur(const cJSON *meta, const char *type);
 /* the text a stream is read from (name or addon, title, file name), as the player reads it */
 void best_stream_info(const Stream *s, char *out, size_t cap);
+int  best_stream_seeds(const Stream *s);   /* a torrent's seeds as it says them; -1 when it does not say (or not a torrent) */
 /* the tags read from that text, as the player's info chips read them ("4K", "DV · HDR10", "EAC3 Atmos 5.1") */
 const char *best_res_of(const char *label);
 void best_hdr_of(const char *label, char *out, size_t cap);

@@ -1,0 +1,14 @@
+{
+"Anime": "Anime",
+"Related": "Relacionados",
+"Smart (Forced on matching audio)": "Inteligente (forçadas se o áudio coincidir)",
+"Smart picks forced subtitles when audio matches your language, and full subtitles otherwise (File → Addons → OpenSubtitles)": "Inteligente: legendas forçadas quando o áudio já está no seu idioma, e completas se não (arquivo → addons → OpenSubtitles)",
+"Smart subtitles": "Legendas inteligentes",
+"When the audio already is in your language, only the forced lines (signs, other languages); otherwise full subtitles. The file first, then addons, OpenSubtitles last.": "Se o áudio já está no seu idioma, só as forçadas (placas, outros idiomas); se não, as completas. Primeiro as do arquivo, depois os addons e o OpenSubtitles por último.",
+"Sources by resolution": "Fontes por resolução",
+"Pick 4K, 1080p, 720p or SD in the sources list, across all addons or one: a pile of 4K no longer hides the rest.": "Escolha 4K, 1080p, 720p ou SD na lista de fontes, de todos os addons ou de um: uma pilha de 4K não esconde mais o resto.",
+"Search, grouped": "Busca por grupos",
+"Results in tabs (Movies, Series, Anime), exact titles first, and more as you scroll.": "Resultados em abas (Filmes, Séries, Anime), primeiro os títulos exatos, e mais conforme você desce.",
+"Fixes": "Correções",
+"The clock no longer runs an hour ahead on some TVs (bedtime and the daily limit too), and the system keyboard in Search no longer closes the app on webOS 6.": "O relógio não fica mais uma hora adiantado em algumas TVs (nem a hora de dormir e o limite diário), e o teclado do sistema na Busca não fecha mais o app no webOS 6."
+}

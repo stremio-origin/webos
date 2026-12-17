@@ -46,7 +46,7 @@ typedef struct { void *pad0; int error_code; char *message; const char *file; in
 typedef bool (*LSFilterFunc)(LSHandle *sh, LSMessage *reply, void *ctx);
 static bool (*lsRegister)(const char *, LSHandle **, void *); static bool (*lsAttach)(LSHandle *, void *, void *);
 static bool (*lsCall)(LSHandle *, const char *, const char *, LSFilterFunc, void *, unsigned long *, void *);
-static bool (*lsErrInit)(void *); static void (*lsErrFree)(void *); static const char *(*lsPayload)(LSMessage *);
+static bool (*lsErrInit)(void *); static void (*lsErrFree)(void *); static bool (*lsCallCancel)(LSHandle *, unsigned long, void *); static const char *(*lsPayload)(LSMessage *);
 static void *(*gLoopNew)(void *, int); static void (*gLoopRun)(void *);
 static long (*acbCreate)(void); static bool (*acbInit)(long, int, const char *, void *); static bool (*acbSink)(long, int); static bool (*acbMedia)(long, const char *);
 static int (*acbState)(long, int, int, long *); static int (*acbWindow)(long, long, long, long, long, int, long *);
@@ -78,6 +78,7 @@ static void plane_no_crop(void) { pthread_mutex_lock(&planeMu); noCrop = 1; crop
 static int surfW = 1920, surfH = 1080;
 /* the main thread's own (seek debounce, recovery) */
 static int seekWait; static Uint32 seekWaitAt; /* a seek sent, its seekDone not yet seen */
+static double seekSentT; static Uint32 progAt; /* where the last seek went; the TV's last sign of moving on (a time, playing, buffering over) */
 static double seekTarget = -1; static Uint32 seekAt; static int seekRefusedTries; static Uint32 seekRetryAt;
 static struct { int on; double at; int aud, txt, pause; } resume; /* pause: paused again once loaded (a film that died behind another app, paused: #69) */
 extern int app_behind(void); /* core/away.c */
@@ -148,8 +149,16 @@ static int screensaverHeld(void) { return S.mediaId[0] && !S.ended && !S.error; 
 /* ---- the video plane on webOS 3/4 ---- */
 /* the plain window: once the frame's size is known it goes as a custom window with the whole frame as its source (the
    form a letterboxed film is measured to show in on these sets), before that as a plain one */
+/* (#92) a film fitted in the middle of the screen (bars above and below, or at the sides) is still the film full screen for
+   the TV: told so, its OLED screen saver stays away as over a 16:9 film (a trailer in a corner is not; the place itself unchanged) */
+static int is_fitted_full(int x, int y, int w, int h) {
+  if (x == 0 && y == 0 && w == 1920 && h == 1080) return 1;
+  if (x == 0 && w == 1920 && y > 0 && h > 0 && abs((1080 - h) - 2 * y) <= 2) return 1;
+  if (y == 0 && h == 1080 && x > 0 && w > 0 && abs((1920 - w) - 2 * x) <= 2) return 1;
+  return 0;
+}
 static int acb_window(const PlaneReq *q, long *task, const char **how) {
-  SDL_Rect d = to_plane(q->wx, q->wy, q->ww, q->wh); int full = q->wx == 0 && q->wy == 0 && q->ww == 1920 && q->wh == 1080;
+  SDL_Rect d = to_plane(q->wx, q->wy, q->ww, q->wh); int full = is_fitted_full(q->wx, q->wy, q->ww, q->wh);
   pthread_mutex_lock(&mu); int fw = S.w, fh = S.h; pthread_mutex_unlock(&mu);
   plane_rule();
   if (plane_new && fw > 0 && fh > 0 && acbCustomWindow && !noCrop) { *how = "whole frame"; int r = acbCustomWindow(acb, 0, 0, fw, fh, d.x, d.y, d.w, d.h, full, task); if (r) return r;
@@ -283,6 +292,7 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
   if (strstr(p, "bufferingStart") && rateGraceTo && (Sint32)(SDL_GetTicks() - rateGraceTo) < 0 && S.st == VID_PLAYING) rateSwallowed = 1;
   else if (strstr(p, "bufferingStart")) { if (S.st == VID_PLAYING || S.st == VID_LOADING) S.st = VID_BUFFERING; if (!hold) { S.pos = pos_now(); posAt = SDL_GetTicks() / 1000.0; hold_on(); } }
   if (strstr(p, "bufferingEnd") || strstr(p, "\"playing\"")) rateSwallowed = 0;
+  if (strstr(p, "bufferingEnd") || strstr(p, "\"playing\"") || strstr(p, "\"currentTime\":")) progAt = SDL_GetTicks();
   if (strstr(p, "bufferingEnd")) { if (S.st == VID_BUFFERING) S.st = S.pausedByUs ? VID_PAUSED : VID_PLAYING; }
   if (strstr(p, "\"playing\"")) { S.pos = pos_now(); posAt = SDL_GetTicks() / 1000.0; S.playing = 1; S.live = 1; S.st = VID_PLAYING; if (acb || expWin[0]) S.bindWanted |= 2; if (rate != rateOn) rateWant = 1; } /* (a speed asked before this stream ran: sent now, once; the pipeline starts each stream at 1x) */ /* the plane's rectangle again with the stream running */
   if (strstr(p, "\"paused\"")) { S.pos = pos_now(); posAt = SDL_GetTicks() / 1000.0; S.playing = 0; if (S.pausedByUs) S.st = VID_PAUSED; }
@@ -326,7 +336,7 @@ static int ss_answer(const char *p, char *out, size_t cap) {
   char ts[64]; if (!ssreq_active(p, ts, sizeof ts)) { static int said; if (p && said < 8) { said++; fprintf(stderr, "[video] screen saver message, not a request: %.120s\n", p); } return 0; } /* (read whatever its spacing: it came pretty-printed; every other message logged, a few, so a format the TV changes shows) */
   pthread_mutex_lock(&mu); int hold = screensaverHeld(); int pl = S.playing, pz = S.pausedByUs; pthread_mutex_unlock(&mu);
   if (hold && pz && app_behind()) hold = 0; /* (#69: behind another app, its own screen saver never shows over a paused film: the TV's comes) */
-  extern volatile int saver_tv_hold; int own = 0; if (!hold && saver_tv_hold && !app_behind()) hold = own = 1; /* the app's own screen saver is on (Settings): it comes, never the TV's over it; Off: the TV's as before */
+  extern volatile int saver_tv_hold; int own = 0; if (!hold && !app_behind()) hold = own = 1; (void)saver_tv_hold; /* Stremio Claude: in front, never the TV's (the app's own, Settings, guards the screen) */ /* the app's own screen saver is on (Settings): it comes, never the TV's over it; Off: the TV's as before */
   snprintf(out, cap, "{\"clientName\":\"%s\",\"ack\":%s,\"timestamp\":%s}", SB_APP_ID, hold ? "false" : "true", ts); /* the timestamp sent back exactly as it came */
   fprintf(stderr, "[video] screen saver asked: %s\n", !hold ? "let through" : own ? "held (the app's own screen saver comes instead)" : pz ? "held (a film is paused: the app's own screen saver comes over it)" : pl ? "held (a film plays)" : "held (a film is loading, buffering or seeking)");
   return 1;
@@ -337,14 +347,31 @@ static int failed(const char *p) { const char *v = p ? strstr(p, "\"returnValue\
 /* 1: the media handle may not reach the power service (a developer-mode role lets com.webos.media.client.*
    names talk to com.webos.media only): video_pump asks again on a luna handle of the app's own name */
 static volatile int ssRefused;
+/* Stremio Claude: the request is asked again now and then. The TV drops its subscriptions by itself (back from standby
+   with Quick Start+, its power service restarted): asked once at the first film, the screen saver came over a film
+   hours later. Asked again at a film's start (5 minutes apart at most), back in front, and when the TV ends it */
+static bool on_screensaver(LSHandle *h, LSMessage *m, void *u);
+static unsigned long ssTok; static volatile int ssRenew; static double ssAskedAt; static unsigned long ssAppTok;
+static void ss_register_media(void) {
+  if (!bus) return;
+  if (ssTok && lsCallCancel) { char err[256]; memset(err, 0, sizeof err); if (lsErrInit) lsErrInit(err); lsCallCancel(bus, ssTok, err); if (lsErrFree) lsErrFree(err); }
+  ssTok = 0; char b[160]; snprintf(b, sizeof b, "{\"subscribe\":true,\"clientName\":\"%s\"}", SB_APP_ID);
+  char err[256]; memset(err, 0, sizeof err); if (lsErrInit) lsErrInit(err); unsigned long tok = 0;
+  if (!lsCall(bus, SS_REGISTER, b, on_screensaver, NULL, &tok, err)) { fprintf(stderr, "[video] screen saver request: not asked (%s)\n", ((LSErrorX *)err)->message ? ((LSErrorX *)err)->message : "?"); ssRefused = 1; }
+  else ssTok = tok;
+  if (lsErrFree) lsErrFree(err);
+}
+static int ss_ended(const char *p) { const char *v = p ? strstr(p, "\"subscribed\"") : NULL; if (!v) return 0; v += 12; while (*v == ' ' || *v == ':') v++; return !strncmp(v, "false", 5); }
 static bool on_screensaver(LSHandle *h, LSMessage *m, void *u) {
   (void)h; (void)u; const char *p = lsPayload(m);
   if (failed(p)) { if (!ssRefused) { log_payload("screen saver request refused on the media handle:", p); ssRefused = 1; } return true; }
+  if (ss_ended(p)) { log_payload("screen saver subscription ended by the TV:", p); ssRenew = 1; return true; }
   char b[256]; if (ss_answer(p, b, sizeof b)) call_uri(SS_RESPONSE, b, NULL, NULL);
   return true;
 }
 static void on_screensaver_app(const char *p, void *ud) { /* main thread, from plat_luna_pump */
   (void)ud; if (failed(p)) { log_payload("screen saver request refused:", p); return; }
+  if (ss_ended(p)) { log_payload("screen saver subscription ended by the TV:", p); ssRenew = 1; return; }
   static int heard; if (!heard) { heard = 1; log_payload("screen saver subscription answered:", p); } /* (once: an answered subscription that then stays silent reads apart from one never answered) */
   char b[256]; if (ss_answer(p, b, sizeof b)) plat_luna_send_app(SS_RESPONSE, b); /* from the handle the request came to */
 }
@@ -357,7 +384,7 @@ int video_init(const char *ignored) {
   void *G = dlopen("libglib-2.0.so.0", RTLD_NOW);
   if (!L || !G) { fprintf(stderr, "[video] luna/glib not found\n"); return 0; }
   SYM(L, lsRegister, "LSRegister"); SYM(L, lsAttach, "LSGmainAttach"); SYM(L, lsCall, "LSCall"); SYM(L, lsPayload, "LSMessageGetPayload");
-  *(void **)(&lsErrInit) = dlsym(L, "LSErrorInit"); *(void **)(&lsErrFree) = dlsym(L, "LSErrorFree");
+  *(void **)(&lsErrInit) = dlsym(L, "LSErrorInit"); *(void **)(&lsErrFree) = dlsym(L, "LSErrorFree"); *(void **)(&lsCallCancel) = dlsym(L, "LSCallCancel");
   SYM(G, gLoopNew, "g_main_loop_new"); SYM(G, gLoopRun, "g_main_loop_run");
   void *A = dlopen("libAcbAPI.so.1", RTLD_NOW); acbOs = A != NULL;
   if (A) {
@@ -389,18 +416,22 @@ int video_init(const char *ignored) {
   if (lsErrFree) lsErrFree(err);
   pthread_t th; if (pthread_create(&th, NULL, loop_thread, NULL)) return 0; pthread_detach(th);
   ready = 1;
-  { char b[160]; snprintf(b, sizeof b, "{\"subscribe\":true,\"clientName\":\"%s\"}", SB_APP_ID); if (!call_uri(SS_REGISTER, b, on_screensaver, NULL)) ssRefused = 1; }
+  ss_register_media(); ssAskedAt = SDL_GetTicks() / 1000.0;
   fprintf(stderr, "[video] ready as %s (%s)\n", name, acb ? "ACB plane" : "exported window");
   return 1;
 }
 static void stop_session(void) {
-  pthread_mutex_lock(&mu); char mid[64]; snprintf(mid, sizeof mid, "%s", S.mediaId); session++; memset(&S, 0, sizeof S); S.st = VID_IDLE; S.curTxt = -1; pthread_mutex_unlock(&mu);
+  pthread_mutex_lock(&mu);
+  char mid[64]; snprintf(mid, sizeof mid, "%s", S.mediaId); session++; memset(&S, 0, sizeof S); S.st = VID_IDLE; S.curTxt = -1;
   seekTarget = -1; seekRefusedTries = 0; seekRetryAt = 0; seekWait = 0; hold = 0; lastCT = -1;
+  pthread_mutex_unlock(&mu);
   if (mid[0]) { char b[128]; snprintf(b, sizeof b, "{\"mediaId\":\"%s\"}", mid); call("unload", b, NULL, NULL); }
 }
 void video_unload(void) { resume.on = 0; resume.pause = 0; S.diedBehind = 0; timed.on = 0; url[0] = 0; stop_session(); }
 /* an HLS playlist's address: .m3u8 / .m3u at the end of its path, or .m3u8 anywhere in it (as the player tells HLS);
    our own converted streams (127.0.0.1 /h/) stay as they are */
+static int ownHlsType; /* (video_own_hls_type) our converted playlist named HLS too: the pipelines of LG's 2025+ sets, left to guess, never completed its load */
+void video_own_hls_type(int on) { ownHlsType = on; }
 static int hls_address(const char *u) {
   if (!strncmp(u, "http://127.0.0.1:", 17) && strstr(u, "/h/")) { extern int best_tv_lacks_dts(void); if (!best_tv_lacks_dts()) return 0; } /* (#43: a 2025 set never completes our converted playlist's load left to guess: named HLS there, as its live streams) */
   const char *q = strpbrk(u, "?#"); size_t n = q ? (size_t)(q - u) : strlen(u);
@@ -408,6 +439,7 @@ static int hls_address(const char *u) {
 }
 static void start_load(void) {
   if (!ready && !video_init(NULL)) { pthread_mutex_lock(&mu); S.st = VID_ERROR; S.error = 1; snprintf(S.err, sizeof S.err, "no media service"); pthread_mutex_unlock(&mu); return; }
+  { double t = SDL_GetTicks() / 1000.0; if (t - ssAskedAt > 300) ssRenew = 1; } /* (a film's start: the screen saver asked about again if the last ask is old) */
   stop_session(); txtPending = -2; pthread_mutex_lock(&mu); S.st = VID_LOADING; S.curTxt = -1; if (timed.on) { S.pos = timed.off; S.dur = timed.dur; } pthread_mutex_unlock(&mu); unsigned mine = session;
   pthread_mutex_lock(&planeMu); cropSX = -1; noCrop = 0; pthread_mutex_unlock(&planeMu);
   char payload[8192 + 512]; const char *win = expWin[0] ? expWin : "window_id_dummy";
@@ -420,6 +452,8 @@ static void start_load(void) {
   uj[uo] = 0;
   int n = snprintf(payload, sizeof payload, "{\"payload\":{%s\"option\":{\"useSeekableRanges\":true,\"appId\":\"%s\",\"bufferControl\":{\"userBufferCtrl\":false},\"windowId\":\"%s\"}},\"uri\":\"%s\",\"type\":\"media\"}", tr, SB_APP_ID, win, uj);
   if (*c || n >= (int)sizeof payload) { pthread_mutex_lock(&mu); S.st = VID_ERROR; S.error = 1; snprintf(S.err, sizeof S.err, "address too long"); pthread_mutex_unlock(&mu); return; }
+  { const char *h = strstr(url, "://"); h = h ? h + 3 : url; int hl = (int)strcspn(h, "/:?#"); if (hl > 80) hl = 80;
+    fprintf(stderr, "[video] load %s%.*s (win=%s)\n", *tr ? "HLS from " : "from ", hl, h, win); } /* (Stremio Origin #164: how it is loaded; the host only, as everywhere: a path can carry a debrid key) */
   if (expWin[0]) apply_plane(); /* the exported window gets its frame and place before the load */
   if (!call("load", payload, on_load, (void *)(uintptr_t)mine)) { pthread_mutex_lock(&mu); S.st = VID_ERROR; S.error = 1; snprintf(S.err, sizeof S.err, "no media service"); pthread_mutex_unlock(&mu); }
 }
@@ -448,13 +482,13 @@ void video_set_volume(int pct, int easeMs) {
 void video_pause(void) { pthread_mutex_lock(&mu); S.pos = pos_now(); posAt = SDL_GetTicks() / 1000.0; S.playing = 0; S.pausedByUs = 1; S.st = VID_PAUSED; pthread_mutex_unlock(&mu); simple("pause"); } /* (the time no longer guessed on from here: only the TV's own reports move it, so a pause it ignores shows) */
 /* presses add up: the shown position moves at once, the pipeline gets one seek 350 ms after the last (four
    seeks in under a second were followed by a dead pipeline) */
-void video_seek(double sec) { if (sec < 0) sec = 0; pthread_mutex_lock(&mu); S.pos = sec; posAt = SDL_GetTicks() / 1000.0; hold_on(); pthread_mutex_unlock(&mu); seekTarget = sec; seekAt = SDL_GetTicks() + 350; }
+void video_seek(double sec) { if (sec < 0) sec = 0; pthread_mutex_lock(&mu); S.pos = sec; posAt = SDL_GetTicks() / 1000.0; hold_on(); seekTarget = sec; seekAt = SDL_GetTicks() + 350; pthread_mutex_unlock(&mu); }
 static void seek_now(double sec) {
   if (timed.on) { /* the stream starts again from there, with the tracks it had */
     pthread_mutex_lock(&mu); int aud = S.curAud, txt = S.curTxt; pthread_mutex_unlock(&mu);
     timed.off = sec; snprintf(url, sizeof url, "%s?t=%.3f", timed.base, sec); fprintf(stderr, "[video] the stream again from %.0f s\n", sec);
     resume.on = 1; resume.at = 0; resume.aud = aud; resume.txt = txt; start_load(); return; }
-  seekWait = 1; seekWaitAt = SDL_GetTicks(); char mid[64]; pthread_mutex_lock(&mu); snprintf(mid, sizeof mid, "%s", S.mediaId); pthread_mutex_unlock(&mu); if (!mid[0]) return; char b[160]; snprintf(b, sizeof b, "{\"mediaId\":\"%s\",\"position\":%d}", mid, (int)(sec * 1000)); call("seek", b, NULL, NULL); }
+  char mid[64]; pthread_mutex_lock(&mu); seekWait = 1; seekWaitAt = SDL_GetTicks(); seekSentT = sec; snprintf(mid, sizeof mid, "%s", S.mediaId); pthread_mutex_unlock(&mu); if (!mid[0]) return; char b[160]; snprintf(b, sizeof b, "{\"mediaId\":\"%s\",\"position\":%d}", mid, (int)(sec * 1000)); call("seek", b, NULL, NULL); }
 /* the TV reports the time only now and then (on some sets every few seconds): between reports it runs on with the
    clock while playing, and stands where it was when paused (a paused frame asked again lands on the right second), while
    buffering and from a seek until the picture moves again (a set that reports rarely: let go after 10 s of play) */
@@ -476,16 +510,24 @@ double video_time(void) { pthread_mutex_lock(&mu); double p = pos_now(); pthread
 double video_duration(void) { pthread_mutex_lock(&mu); double d = S.dur; pthread_mutex_unlock(&mu); return d; }
 double video_buffered_end(void) { pthread_mutex_lock(&mu); double b = S.bufEnd; pthread_mutex_unlock(&mu); return b; }
 VidState video_state(void) { pthread_mutex_lock(&mu); VidState s = S.st; pthread_mutex_unlock(&mu); return s; }
-const char *video_error(void) { return S.err; }
+const char *video_error(void) { static char errCopy[160]; pthread_mutex_lock(&mu); snprintf(errCopy, sizeof errCopy, "%s", S.err); pthread_mutex_unlock(&mu); return errCopy; }
 int video_live(void) { pthread_mutex_lock(&mu); int l = S.live; pthread_mutex_unlock(&mu); return l; }
-int video_settling(void) { return seekTarget >= 0 || (seekWait && SDL_GetTicks() - seekWaitAt < 8000); }
-int video_width(void) { return S.w; }
-int video_height(void) { return S.h; }
+/* a seek the TV never answered: no seekDone and not a sign of moving on for 20 s, and not paused by us (one
+   resume of a 93 GB remux sat on a spinner for good: the TV took the seek and went silent). 1 and where it was going */
+int video_seek_hung(double *to) {
+  pthread_mutex_lock(&mu); int r = 0; double t = seekSentT;
+  if (!seekWait || S.pausedByUs || S.st == VID_ERROR || S.st == VID_ENDED || S.st == VID_IDLE) goto out;
+  Uint32 n = SDL_GetTicks(); if (n - seekWaitAt < 20000 || (progAt && n - progAt < 20000)) goto out;
+  r = 1;
+out: pthread_mutex_unlock(&mu); if (r && to) *to = t; return r; } /* (Stremio Claude: read under the lock, as the rest) */
+int video_settling(void) { pthread_mutex_lock(&mu); int s = seekTarget >= 0 || (seekWait && SDL_GetTicks() - seekWaitAt < 8000); pthread_mutex_unlock(&mu); return s; }
+int video_width(void) { pthread_mutex_lock(&mu); int w = S.w; pthread_mutex_unlock(&mu); return w; }
+int video_height(void) { pthread_mutex_lock(&mu); int h = S.h; pthread_mutex_unlock(&mu); return h; }
 double video_fps(void) { pthread_mutex_lock(&mu); double f = S.fps; pthread_mutex_unlock(&mu); return f; }
 int video_hdr(char *out, int cap) { pthread_mutex_lock(&mu); snprintf(out, (size_t)cap, "%s", S.hdr); pthread_mutex_unlock(&mu); return out[0] != 0; }
-int video_audio_unsupported(void) { return S.audioUnsup; }
+int video_audio_unsupported(void) { pthread_mutex_lock(&mu); int u = S.audioUnsup; pthread_mutex_unlock(&mu); return u; }
 int video_audio_tracks(VidTrack *out, int max) { pthread_mutex_lock(&mu); int n = S.naud < max ? S.naud : max; memcpy(out, S.aud, n * sizeof *out); pthread_mutex_unlock(&mu); return n; }
-int video_audio_current(void) { return S.curAud; }
+int video_audio_current(void) { pthread_mutex_lock(&mu); int a = S.curAud; pthread_mutex_unlock(&mu); return a; }
 void video_select_audio(int idx) {
   char mid[64]; pthread_mutex_lock(&mu); snprintf(mid, sizeof mid, "%s", S.mediaId); if (idx != S.curAud) S.audioUnsup = 0; S.curAud = idx; pthread_mutex_unlock(&mu); if (!mid[0]) return;
   char b[192]; snprintf(b, sizeof b, "{\"mediaId\":\"%s\",\"type\":\"audio\",\"index\":%d}", mid, idx); call("selectTrack", b, NULL, NULL);
@@ -529,8 +571,15 @@ int video_set_crop(int sx, int sy, int sw, int sh, float dx, float dy, float dw,
 }
 void video_plane_again(void) { pthread_mutex_lock(&mu); int have = S.mediaId[0] != 0; pthread_mutex_unlock(&mu); if (have) apply_plane(); } /* the window or crop asked again as it is (a TV can drop one sent too soon after playing starts) */
 void video_ss_tick(void) { /* main thread, every frame from the start: the TV's screen saver asked about from the first menu, not from the first film */
-  if (ssRefused == 1) { ssRefused = 2; char b[160]; snprintf(b, sizeof b, "{\"subscribe\":true,\"clientName\":\"%s\"}", SB_APP_ID);
-    fprintf(stderr, "[video] screen saver requests through the app's luna handle: %s\n", plat_luna_subscribe_app(SS_REGISTER, b, on_screensaver_app, NULL) ? "asked" : "not possible"); } }
+  static int wasBehind; int behind = app_behind(); if (wasBehind && !behind && ready) ssRenew = 1; wasBehind = behind; /* (back in front: after standby too) */
+  if (ssRefused == 1) { ssRefused = 2; ssRenew = 0; ssAskedAt = SDL_GetTicks() / 1000.0; char b[160]; snprintf(b, sizeof b, "{\"subscribe\":true,\"clientName\":\"%s\"}", SB_APP_ID);
+    ssAppTok = plat_luna_subscribe_app(SS_REGISTER, b, on_screensaver_app, NULL);
+    fprintf(stderr, "[video] screen saver requests through the app's luna handle: %s\n", ssAppTok ? "asked" : "not possible"); return; }
+  if (!ssRenew || !ready) return;
+  ssRenew = 0; ssAskedAt = SDL_GetTicks() / 1000.0;
+  if (ssRefused == 2) { if (ssAppTok) plat_luna_cancel(ssAppTok); char b[160]; snprintf(b, sizeof b, "{\"subscribe\":true,\"clientName\":\"%s\"}", SB_APP_ID);
+    ssAppTok = plat_luna_subscribe_app(SS_REGISTER, b, on_screensaver_app, NULL); fprintf(stderr, "[video] screen saver request asked again (app handle): %s\n", ssAppTok ? "asked" : "not possible"); }
+  else { ss_register_media(); fprintf(stderr, "[video] screen saver request asked again\n"); } }
 void video_pump(void) {
   if (rateDue && (Sint32)(SDL_GetTicks() - rateDue) >= 0) send_rate();
   else if (rateWant && !rateDue) send_rate();
@@ -552,8 +601,13 @@ void video_pump(void) {
     resume.on = 0; if (resume.aud > 0) video_select_audio(resume.aud); if (resume.txt >= 0) video_select_text(resume.txt); if (resume.at > 1) { seek_now(resume.at); }
     if (resume.pause && !resume.on) { resume.pause = 0; video_pause(); } /* (it was paused for the other app: it stays paused; a converted stream's seek loads again first) */
   }
-  if (seekTarget >= 0 && SDL_TICKS_PASSED(SDL_GetTicks(), seekAt)) { double t = seekTarget; seekTarget = -1; seek_now(t); }
-  if (seekRetryAt && SDL_TICKS_PASSED(SDL_GetTicks(), seekRetryAt)) { seekRetryAt = 0; double t = video_time(); fprintf(stderr, "[video] seek refused: again (%d)\n", seekRefusedTries); seek_now(t); }
+  double doSeek = -1, doRetry = -1; int retryNum = 0; Uint32 nowTicks = SDL_GetTicks();
+  pthread_mutex_lock(&mu);
+  if (seekTarget >= 0 && SDL_TICKS_PASSED(nowTicks, seekAt)) { doSeek = seekTarget; seekTarget = -1; }
+  if (seekRetryAt && SDL_TICKS_PASSED(nowTicks, seekRetryAt)) { seekRetryAt = 0; doRetry = pos_now(); retryNum = seekRefusedTries; }
+  pthread_mutex_unlock(&mu);
+  if (doSeek >= 0) seek_now(doSeek);
+  if (doRetry >= 0) { fprintf(stderr, "[video] seek refused: again (%d)\n", retryNum); seek_now(doRetry); }
 }
 
 int video_edge_colors(uint32_t *out4) { (void)out4; return 0; } /* (the picture is on the TV's own plane: the app never sees it) */

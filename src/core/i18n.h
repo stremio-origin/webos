@@ -5,6 +5,9 @@
 int  i18n_init(const char *assetDir, const char *lang);  /* lang: "auto", "en", "ar", "fr"... */
 const char *i18n_lang(void);
 const char *i18n_tv_lang(void);  /* the TV's own UI language, two letters ("fr") */
+/* the language asked of TMDB for titles, descriptions, posters and episodes: the app's language, with Spanish given
+   its region ("es-ES" Spain or "es-MX" Latin America: the "metaEs" setting, Auto from the TV's own locale) */
+const char *i18n_meta_lang(void);
 int  i18n_rtl(void);
 unsigned i18n_gen(void);         /* bumps with every language change: strings kept by screens are made again */
 const char *T(const char *en);
