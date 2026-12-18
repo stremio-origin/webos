@@ -11,6 +11,8 @@
   "imageForRecents": "imageForRecents.png",
   "bgColor": "#0c0b11",
   "iconColor": "#1a1430",
+  "splashBackground": "bgImage.png",
+  "spinnerOnLaunch": false,
   "resolution": "1920x1080",
   "requiredPermissions": ["all", "settings.query", "systemconfig.query", "application.launcher", "physicaldevice.query"],
   "nativeLifeCycleInterfaceVersion": 2
