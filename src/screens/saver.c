@@ -138,7 +138,7 @@ static void shift(void) {
    comes instead (read off the main thread by the TV's request: kept here each frame) */
 volatile int saver_tv_hold = 1;
 void saver_tick(float dt) {
-  double now = app_now(); saver_tv_hold = strcmp(store_get("ssDelay", "5"), "0") != 0;
+  double now = app_now(); saver_tv_hold = strcmp(store_get("ssDelay", "5"), "0") != 0 && SCR != SCR_LOGIN; /* (#173: login screen uses static dim only, allow TV OLED screensaver there) */
   tween_tick(&SS.fade, dt); tween_tick(&dimA, dt);
   if (dimOn && (player_open() || app_idle() < 1)) { dimOn = 0; tween_to(&dimA, 0, 0.35f, EASE_CSS_EASE); }
   if (!SS.on) {

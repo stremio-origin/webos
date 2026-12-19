@@ -89,21 +89,44 @@ static const char *FS_GLARE =
   "  float glint = exp(-dot(cg * vec2(9.0, 22.0), cg * vec2(9.0, 22.0))) * (0.35 + 0.65 * (1.0 - smoothstep(0.0, 0.3, abs(p - 0.12))));\n"
   "  float b = clamp((0.6 * wide + thin) * top + 1.1 * rim + 0.9 * glint, 0.0, 1.0);\n"
   "  gl_FragColor = vec4(vCol.rgb, vCol.a * a * b); }\n";
-/* liquid glass over a blurred picture of what is behind it: towards the edge the picture is drawn in as by a lens (the
-   pull grows as the square of the nearness to the edge), red pulled more and blue less (a wide fringe), the bent edge leaning violet,
-   the colours made 60% richer and a little lighter; a moving spot of light (vCol.rg where on the box, vCol.b how strong, half of it: 0..2) bends the picture under it as a small lens, with its own fringe. vPar = radius, uv per unit down, pull in units, uv per unit across */
+/* Physical Liquid Glass v3.4 (ported from liquidglass.onemorethink.dev/docs runtime.ts):
+   analytical rounded-box SDF gradient, curved bevel height field (flatness 1.4 -> 0.7143),
+   edge refraction pow(edge, 1.6) + gentle center magnification + RGB chromatic dispersion,
+   3D inner bevel shading bands, warm/cool studio rim light with cyan bounce, Fresnel & warm caustic.
+   vPar = radius, uv per unit down, pull in units, uv per unit across */
 static const char *FS_LIQUID =
   "uniform sampler2D uTex;\n"
   "void main(){ float d = sdf(); float a = cover(d, 0.6 / uScale);\n"
-  "  vec2 rel = vPos - vRect.xy; float band = min(vRect.z, vRect.w);\n"
-  "  float e = clamp(1.0 + d / (band * 0.95), 0.0, 1.0); e = e * e * (3.0 - 2.0 * e); e *= e;\n" /* (the edge ramp: one clamp, no smoothstep call) */
-  "  vec2 n = rel / max(vRect.zw, vec2(1.0)); n *= inversesqrt(dot(n, n) + 0.0001);\n"
-  "  vec2 off = n * (vPar.z * e) * vec2(vPar.w, vPar.y);\n"
-  "  vec2 sp = (vRect.xy - vRect.zw) + vCol.rg * 2.0 * vRect.zw; vec2 ds = vPos - sp; float sr = max(vRect.w, 1.0) * 1.5;\n"
-  "  float q = clamp(1.0 - dot(ds, ds) / (sr * sr) * 0.25, 0.0, 1.0); q *= q; float lens = vCol.b * 2.0 * q * q; off += ds * lens * 0.75 * vec2(vPar.w, vPar.y);\n" /* (the spot: (1 - t/4)^4 for exp(-t), no exp on this GPU) */
-  "  vec3 c = vec3(texture2D(uTex, vUv - off * 1.4).r, texture2D(uTex, vUv - off).g, texture2D(uTex, vUv - off * 0.6).b);\n"
-  "  float l = dot(c, vec3(0.299, 0.587, 0.114)); c = clamp(mix(vec3(l), c, 1.6 + 0.5 * lens) * (1.08 + 0.15 * lens) + 0.025 + 0.02 * lens, 0.0, 1.0);\n"
-  "  c = mix(c, c * vec3(1.03, 0.94, 1.1) + vec3(0.012, 0.0, 0.03), e * 0.45);\n"
+  "  vec2 rel = vPos - vRect.xy; vec2 hs = max(vRect.zw, vec2(1.0)); float bev = max(min(hs.x, hs.y) * 0.58, 4.0);\n"
+  "  float tH = clamp(-d / bev, 0.0, 1.0); float h = sqrt(max(0.0, 1.0 - pow(1.0 - pow(tH, 0.7142857), 2.0)));\n"
+  "  float depth = clamp(1.0 - h, 0.0, 1.0); float edge = smoothstep(bev * 0.42, 0.0, -d);\n"
+  "  vec2 qa = abs(rel) - (hs - vec2(vPar.x)); vec2 sg = vec2(rel.x < 0.0 ? -1.0 : 1.0, rel.y < 0.0 ? -1.0 : 1.0);\n"
+  "  vec2 sdfDir = max(qa.x, qa.y) > 0.0 ? normalize(max(qa, 0.0) + vec2(0.0001)) * sg : (qa.x > qa.y ? vec2(sg.x, 0.0) : vec2(0.0, sg.y));\n"
+  "  vec2 duv = vec2(vPar.w, vPar.y);\n"
+  "  vec2 off = (sdfDir * (vPar.z * pow(max(edge, 0.0), 1.6)) + rel * (-0.045 * h)) * duv;\n"
+  "  vec2 sp = (vRect.xy - vRect.zw) + vCol.rg * 2.0 * vRect.zw; vec2 ds = vPos - sp; float sr = max(hs.y, 1.0) * 1.45;\n"
+  "  float q = clamp(1.0 - dot(ds, ds) / (sr * sr) * 0.25, 0.0, 1.0); q *= q; float lens = vCol.b * 2.0 * q * q;\n"
+  "  off += ds * lens * 0.75 * duv;\n"
+  "  vec3 c = vec3(texture2D(uTex, vUv - off * 1.36).r, texture2D(uTex, vUv - off).g, texture2D(uTex, vUv - off * 0.64).b);\n"
+  "  float l = dot(c, vec3(0.299, 0.587, 0.114));\n"
+  "  c = clamp(mix(vec3(l), c, 1.52 + 0.42 * lens) * (1.05 + 0.14 * lens) + 0.015 + 0.02 * lens, 0.0, 1.0);\n"
+  "  /* Top reflection & 3D inner bevel shading bands (runtime.ts) */\n"
+  "  float nx = clamp(rel.x / hs.x, -1.0, 1.0), ny = clamp(rel.y / hs.y, -1.0, 1.0);\n"
+  "  float topR = smoothstep(0.75, -0.05, ny) * (1.0 - 0.12 * nx);\n"
+  "  c *= mix(vec3(1.0), vec3(0.88, 0.89, 0.94), topR * 0.22);\n"
+  "  float up = clamp(-sdfDir.y, 0.0, 1.0), left = clamp(-sdfDir.x, 0.0, 1.0), right = clamp(sdfDir.x, 0.0, 1.0), down = clamp(sdfDir.y, 0.0, 1.0);\n"
+  "  float in1 = smoothstep(-bev * 0.19, -bev * 0.024, d) * (up + left * 0.6 + right * 0.3 + down * 0.15) * 0.20;\n"
+  "  float in2 = exp(-pow((d + bev * 0.45) / (bev * 0.26), 2.0)) * (right * 0.9 + up * 0.5 + left * 0.4 + down * 0.3) * 0.14;\n"
+  "  c *= clamp(1.0 - in1 - in2, 0.65, 1.0);\n"
+  "  /* Studio rim light with cool cyan bounce + Fresnel + warm bottom caustic */\n"
+  "  vec3 rimCol = mix(vec3(1.0), mix(vec3(0.82, 0.90, 1.08), vec3(1.20, 0.95, 0.78), smoothstep(0.1, -0.5, nx)), down * 0.6);\n"
+  "  rimCol = mix(rimCol, vec3(0.12, 0.60, 1.20), left * 0.85);\n"
+  "  float rimW = max(1.1 / uScale, 1.0);\n"
+  "  float rimRing = smoothstep(rimW * 2.2, 0.0, abs(d + rimW * 1.4));\n"
+  "  float dirPow = right * right * exp(-pow(rel.y / max(hs.y * 0.75, 1.0), 2.0)) * 0.9 + down * down * 0.22 + left * left * 0.55 + up * up * 0.48;\n"
+  "  float fres = pow(depth, 3.6);\n"
+  "  vec3 caustic = vec3(1.0, 0.92, 0.86) * smoothstep(0.72, 0.98, depth) * down * 0.16;\n"
+  "  c = clamp(c + rimCol * (rimRing * dirPow * 0.56 + fres * 0.24) + caustic + vec3(1.0) * (lens * 0.16), 0.0, 1.0);\n"
   "  gl_FragColor = vec4(c, vCol.a * a); }\n";
 static const char *FS_ALPHA =
   "uniform sampler2D uTex;\n"

@@ -1,4 +1,5 @@
 #include "core/httpd.h"
+#include "core/ai.h"
 #include "core/app.h"
 #include "core/i18n.h"
 #include <stdio.h>
@@ -33,6 +34,13 @@ static struct { int seq; char text[2100]; } typed; static struct { int seq; char
 static struct { int seq; char url[2100]; } plink; /* a playback link sent from the page: the TV plays it at once */
 static unsigned hits;
 static int (*keyFn)(const char *key), (*traktFn)(const char *key), (*tsFn)(const char *key);
+static char aiCurProv[32], aiCurModel[128], aiCurUrl[320];
+static int aiCurHasKey;
+static char aiNewProv[32], aiNewKey[320], aiNewModel[128], aiNewUrl[320];
+static int aiPending;
+static char syncCurUrl[320], syncCurCode[160], syncNewUrl[320], syncNewCode[160];
+static int syncPending;
+static char *bkSnap, *bkRestore; /* (#12: thread-safe backup snapshot and queued restore JSON) */
 
 /* the pages speak the app's language: its translations of these, taken when a screen asks for the server
    (the server thread never reads the dictionaries, which a language change rebuilds) */
@@ -41,7 +49,11 @@ static const char *PK[] = { "Search on TV", "Search on your TV", "What you type 
   "API key", "Save", "Checking\xe2\x80\xa6", "Saved. You can close this page.", "TMDB didn\xe2\x80\x99t accept this key.",
   "Ratings and reviews", "Ratings and reviews from Trakt", "Paste your Trakt Client ID. To get one:", "open", "sign in, then Settings \xe2\x80\xba Your API Apps \xe2\x80\xba New Application. Any name; as the redirect URI paste",
   "then Save and copy the Client ID.", "Client ID", "Trakt didn\xe2\x80\x99t accept this id.", "This code has changed. Scan the code on your TV again.",
-  "Report a bug / Share logs", "Add a note (optional)" };
+  "Report a bug / Share logs", "Add a note (optional)",
+  "AI assistant", "AI companion, recaps and mood discovery", "Paste your provider's API key. It stays on your TV.",
+  "Provider", "Model (optional)", "Endpoint (optional)", "Ollama: your computer's address (http://192.168.1.10:11434)",
+  "That provider needs a key.", "Saved. You can close this page.", "Gemini", "OpenAI-compatible", "Ollama (local)",
+  "Gemini 4 Hydrogen is the default. Leave the model empty to use it.", "Preset", "Custom", "Free Gemini key at" };
 #define NPK (int)(sizeof PK / sizeof PK[0])
 static struct { char lang[8]; int rtl; char *t[NPK]; } str;
 
@@ -122,13 +134,52 @@ static void tmdb_page(Buf *b) {
     "x.open(\"GET\",location.pathname+\"/set?key=\"+encodeURIComponent(k.value.trim()));x.onload=function(){s.textContent=x.status===204?"); js(b, pt("Saved. You can close this page.")); b_s(b, ":"); js(b, pt("TMDB didn\xe2\x80\x99t accept this key.")); b_s(b, ";};"
     "x.onerror=function(){s.textContent="); js(b, pt("Can\xe2\x80\x99t reach the TV")); b_s(b, ";};x.send();};</script></body></html>");
 }
+/* the AI assistant (BYOK): the provider, its key, a model and an endpoint (for OpenAI-compatible or a local
+   Ollama); saved straight on the TV, never anywhere else */
+static void ai_page(Buf *b) {
+  head(b, pt("AI assistant")); b_s(b, "<h1>"); hx(b, pt("AI companion, recaps and mood discovery")); b_s(b, "</h1><p>"); hx(b, pt("Paste your provider's API key. It stays on your TV."));
+  b_s(b, " "); hx(b, pt("Free Gemini key at")); b_s(b, " <a href=\"https://aistudio.google.com/apikey\" target=\"_blank\" rel=\"noopener\" dir=\"ltr\">aistudio.google.com/apikey</a>.</p>");
+  b_s(b, "<style>select{width:100%;max-width:520px;box-sizing:border-box;font-size:19px;padding:16px 18px;border-radius:14px;border:2px solid var(--a);background:#16131f;color:#fff;outline:none;margin-bottom:10px}</style>");
+  /* Presets generated directly from the shared catalog in core/ai.c */
+  b_s(b, "<small style=\"display:block;text-align:left;max-width:520px;margin:0 0 6px 4px\">"); hx(b, pt("Preset")); b_s(b, "</small><select id=\"pre\"><option value=\"\">"); hx(b, pt("Custom")); b_s(b, "</option>");
+  int np = ai_preset_count();
+  for (int i = 0; i < np; i++) {
+    const AiPreset *pr = ai_preset_get(i);
+    if (!pr) continue;
+    b_s(b, "<option value=\""); hx(b, pr->id); b_s(b, "\">"); hx(b, pr->label); b_s(b, "</option>");
+  }
+  b_s(b, "</select>");
+  b_s(b, "<small style=\"display:block;text-align:left;max-width:520px;margin:0 0 6px 4px\">"); hx(b, pt("Provider")); b_s(b, "</small>");
+  b_s(b, "<select id=\"p\"><option value=\"gemini\">"); hx(b, pt("Gemini")); b_s(b, "</option><option value=\"openai\">"); hx(b, pt("OpenAI-compatible")); b_s(b, "</option><option value=\"ollama\">"); hx(b, pt("Ollama (local)")); b_s(b, "</option></select>");
+  b_s(b, "<input id=\"k\" dir=\"ltr\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" placeholder=\""); hx(b, pt("API key")); b_s(b, "\">");
+  b_s(b, "<input id=\"m\" dir=\"ltr\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" placeholder=\""); hx(b, pt("Model (optional)")); b_s(b, "\" value=\""); hx(b, aiCurModel); b_s(b, "\">");
+  b_s(b, "<input id=\"u\" dir=\"ltr\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" inputmode=\"url\" placeholder=\""); hx(b, pt("Endpoint (optional)")); b_s(b, "\" value=\""); hx(b, aiCurUrl); b_s(b, "\">");
+  b_s(b, "<small>"); hx(b, pt("Gemini 4 Hydrogen is the default. Leave the model empty to use it.")); b_s(b, "</small><small style=\"display:block;margin-top:-6px\">"); hx(b, pt("Ollama: your computer's address (http://192.168.1.10:11434)")); b_s(b, "</small>");
+  b_s(b, "<button id=\"b\">"); hx(b, pt("Save")); b_s(b, "</button><small id=\"s\"></small><script>"
+    "var p=document.getElementById(\"p\"),k=document.getElementById(\"k\"),m=document.getElementById(\"m\"),u=document.getElementById(\"u\"),s=document.getElementById(\"s\");"
+    "p.value="); js(b, aiCurProv[0] ? aiCurProv : "gemini"); b_s(b, ";var PR={");
+  for (int i = 0; i < np; i++) {
+    const AiPreset *pr = ai_preset_get(i);
+    if (!pr) continue;
+    if (i) b_s(b, ",");
+    js(b, pr->id); b_s(b, ":["); js(b, pr->prov); b_s(b, ","); js(b, pr->model); b_s(b, ","); js(b, pr->url); b_s(b, "]");
+  }
+  b_s(b, "};var lastP=p.value;p.onchange=function(){if(p.value!==lastP)k.value=\"\";lastP=p.value;};"
+    "var ps=document.getElementById(\"pre\");if(ps){"
+    "for(var id in PR){if(PR[id][0]===p.value&&PR[id][1]===m.value&&PR[id][2]===u.value){ps.value=id;break;}}"
+    "ps.onchange=function(){var r=PR[ps.value];if(!r)return;if(r[0]!==lastP)k.value=\"\";lastP=r[0];p.value=r[0];m.value=r[1];u.value=r[2];};}"
+    "document.getElementById(\"b\").onclick=function(){s.textContent="); js(b, pt("Checking\xe2\x80\xa6")); b_s(b, ";var x=new XMLHttpRequest();"
+    "x.open(\"GET\",location.pathname+\"/set?provider=\"+encodeURIComponent(p.value)+\"&key=\"+encodeURIComponent(k.value.trim())+\"&model=\"+encodeURIComponent(m.value.trim())+\"&url=\"+encodeURIComponent(u.value.trim()));"
+    "x.onload=function(){s.textContent=x.status===204?"); js(b, pt("Saved. You can close this page.")); b_s(b, ":"); js(b, pt("That provider needs a key.")); b_s(b, ";};"
+    "x.onerror=function(){s.textContent="); js(b, pt("Can\xe2\x80\x99t reach the TV")); b_s(b, ";};x.send();};</script></body></html>");
+}
 static void trakt_page(Buf *b) {
   head(b, pt("Ratings and reviews")); b_s(b, "<h1>"); hx(b, pt("Ratings and reviews from Trakt")); b_s(b, "</h1><p>"); hx(b, pt("Paste your Trakt Client ID. To get one:")); b_s(b, " "); hx(b, pt("open"));
   b_s(b, " <a href=\"https://trakt.tv/oauth/applications/new\" target=\"_blank\" rel=\"noopener\" dir=\"ltr\">trakt.tv/oauth/applications</a>, "); hx(b, pt("sign in, then Settings \xe2\x80\xba Your API Apps \xe2\x80\xba New Application. Any name; as the redirect URI paste"));
   b_s(b, " <code dir=\"ltr\">urn:ietf:wg:oauth:2.0:oob</code>, "); hx(b, pt("then Save and copy the Client ID.")); b_s(b, " "); hx(b, pt("It stays on your TV.")); b_s(b, "</p>");
-  b_s(b, "<input id=\"k\" dir=\"ltr\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" placeholder=\""); hx(b, pt("Client ID")); b_s(b, "\"><button id=\"b\">"); hx(b, pt("Save")); b_s(b, "</button><small id=\"s\"></small><script>"
-    "var k=document.getElementById(\"k\"),s=document.getElementById(\"s\");document.getElementById(\"b\").onclick=function(){s.textContent="); js(b, pt("Checking\xe2\x80\xa6")); b_s(b, ";var x=new XMLHttpRequest();"
-    "x.open(\"GET\",location.pathname+\"/set?key=\"+encodeURIComponent(k.value.trim()));x.onload=function(){s.textContent=x.status===204?"); js(b, pt("Saved. You can close this page.")); b_s(b, ":"); js(b, pt("Trakt didn\xe2\x80\x99t accept this id.")); b_s(b, ";};"
+  b_s(b, "<input id=\"k\" dir=\"ltr\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" placeholder=\""); hx(b, pt("Client ID")); b_s(b, "\"><input id=\"sc\" dir=\"ltr\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" placeholder=\"Client Secret (recommended)\"><button id=\"b\">"); hx(b, pt("Save")); b_s(b, "</button><small id=\"s\"></small><script>"
+    "var k=document.getElementById(\"k\"),sc=document.getElementById(\"sc\"),s=document.getElementById(\"s\");document.getElementById(\"b\").onclick=function(){s.textContent="); js(b, pt("Checking\xe2\x80\xa6")); b_s(b, ";var x=new XMLHttpRequest();"
+    "x.open(\"GET\",location.pathname+\"/set?key=\"+encodeURIComponent(k.value.trim())+\"&secret=\"+encodeURIComponent(sc.value.trim()));x.onload=function(){s.textContent=x.status===204?"); js(b, pt("Saved. You can close this page.")); b_s(b, ":"); js(b, pt("Trakt didn\xe2\x80\x99t accept this id.")); b_s(b, ";};"
     "x.onerror=function(){s.textContent="); js(b, pt("Can\xe2\x80\x99t reach the TV")); b_s(b, ";};x.send();};</script></body></html>");
 }
 
@@ -184,25 +235,110 @@ static void note_page(Buf *b) {
     "var d=document.body;d.classList.remove(\"go\");void d.offsetWidth;d.classList.add(\"go\");"
     "x.onload=function(){s.textContent="); js(b, pt("Sent")); b_s(b, ";};x.onerror=function(){s.textContent="); js(b, pt("Can\xe2\x80\x99t reach the TV")); b_s(b, ";};x.send();}"
     "setTimeout(function(){document.body.classList.add(\"go\");},250);q.addEventListener(\"input\",function(){clearTimeout(t);t=setTimeout(send,300);});</script></body></html>"); }
+static void backup_page(Buf *b) { /* (#12: Export / Import TV settings JSON from phone) */
+  head(b, "Backup & Restore");
+  b_s(b, "<h1>Backup &amp; Restore</h1><p>Download a JSON backup of your TV settings, or restore one from your phone.</p>");
+  b_s(b, "<p><a id=\"dl\" href=\"#\"><button type=\"button\">Download backup JSON</button></a></p>");
+  b_s(b, "<p><input id=\"f\" type=\"file\" accept=\".json,application/json\"></p>");
+  b_s(b, "<p><button id=\"up\" type=\"button\">Restore selected file</button></p><small id=\"s\"></small>");
+  b_s(b, "<script>var p=location.pathname;document.getElementById(\"dl\").href=p+\"/export\";"
+    "document.getElementById(\"up\").onclick=function(){var fi=document.getElementById(\"f\"),s=document.getElementById(\"s\");"
+    "if(!fi.files||!fi.files[0]){s.textContent=\"Pick a JSON file first.\";return;}"
+    "var r=new FileReader();r.onload=function(){var x=new XMLHttpRequest();x.open(\"POST\",p+\"/import\");x.setRequestHeader(\"Content-Type\",\"application/json\");"
+    "x.onload=function(){s.textContent=x.status===204?\"Restored! Settings updated on TV.\":\"Invalid backup file.\";};"
+    "x.onerror=function(){s.textContent=\"Can't reach the TV\";};x.send(r.result);};r.readAsText(fi.files[0]);};</script></body></html>");
+}
+static void sync_page(Buf *b) { /* Cloud settings sync setup (Google Drive / GitHub Gist / Cloudflare) */
+  head(b, "Cloud Settings Sync");
+  b_s(b, "<h1>Cloud Settings Sync</h1><p>Sync settings two-way between your LG TV and Android Phone, or restore after reinstall.</p>");
+  b_s(b, "<p><a href=\"https://kbarni05.github.io/webos/sync.html\" target=\"_blank\" rel=\"noopener\"><button type=\"button\">Google Drive 60s Setup Wizard &nearr;</button></a></p>");
+  b_s(b, "<p><input id=\"pl\" type=\"text\" placeholder=\"Paste pairing link (sync.html#u=...&amp;c=... or JSON)\"></p>");
+  b_s(b, "<p><button id=\"imp\" type=\"button\">Apply Pairing Link &amp; Sync</button></p>");
+  b_s(b, "<hr style=\"border:0;border-top:1px solid rgba(255,255,255,.12);margin:18px 0\">");
+  b_s(b, "<p><button id=\"gh\" type=\"button\">Use GitHub Secret Gist (no deploy)</button></p>");
+  b_s(b, "<p><input id=\"u\" type=\"url\" placeholder=\"Google Drive Apps Script URL, Cloudflare URL, or github\" value=\"");
+  for (const char *p = syncCurUrl; *p; p++) { if (*p == '"') b_s(b, "&quot;"); else if (*p == '<') b_s(b, "&lt;"); else { char ch[2] = { *p, 0 }; b_s(b, ch); } }
+  b_s(b, "\"></p>");
+  b_s(b, "<p><input id=\"c\" type=\"text\" placeholder=\"Sync code (or GitHub gist token)\" value=\"");
+  for (const char *p = syncCurCode; *p; p++) { if (*p == '"') b_s(b, "&quot;"); else if (*p == '<') b_s(b, "&lt;"); else { char ch[2] = { *p, 0 }; b_s(b, ch); } }
+  b_s(b, "\"></p>");
+  b_s(b, "<p><button id=\"gen\" type=\"button\">Generate Sync Code</button></p>");
+  b_s(b, "<p><button id=\"sv\" type=\"button\">Save &amp; Sync on TV</button></p><small id=\"s\"></small>");
+  b_s(b, "<script>var p=location.pathname,u=document.getElementById(\"u\"),c=document.getElementById(\"c\"),pl=document.getElementById(\"pl\"),s=document.getElementById(\"s\");"
+    "function sendCfg(uv,cv){if(!uv||cv.length<6){s.textContent=\"Enter a valid URL (or github) and a code of at least 6 characters.\";return;}"
+    "var x=new XMLHttpRequest();x.open(\"GET\",p+\"/set?url=\"+encodeURIComponent(uv)+\"&code=\"+encodeURIComponent(cv));"
+    "x.onload=function(){s.textContent=x.status===204?\"Saved! Your TV is syncing now.\":\"Invalid URL or code.\";};"
+    "x.onerror=function(){s.textContent=\"Can't reach the TV\";};x.send();}"
+    "function parsePair(t){t=(t||\"\").trim();if(!t)return null;if(t[0]===\"{\"){try{var o=JSON.parse(t);return {u:(o.url||o.u||\"\").trim(),c:(o.code||o.c||\"\").trim()};}catch(_){return null;}}"
+    "var i=t.indexOf(\"#\");if(i<0)i=t.indexOf(\"?\");if(i>=0){var sp=new URLSearchParams(t.slice(i+1));return {u:(sp.get(\"u\")||sp.get(\"url\")||\"\").trim(),c:(sp.get(\"c\")||sp.get(\"code\")||\"\").trim()};}return null;}"
+    "document.getElementById(\"imp\").onclick=function(){var r=parsePair(pl.value);if(!r||!r.u||r.c.length<6){s.textContent=\"That doesn't look like a pairing link.\";return;}u.value=r.u;c.value=r.c;sendCfg(r.u,r.c);};"
+    "document.getElementById(\"gh\").onclick=function(){u.value=\"https://api.github.com/gists\";c.placeholder=\"Paste GitHub token (gist scope)\";s.textContent=\"GitHub Secret Gist selected. Paste your gist token below.\";};"
+    "document.getElementById(\"gen\").onclick=function(){var a=\"ABCDEFGHJKLMNPQRSTUVWXYZ23456789\",o=\"\";for(var i=0;i<12;i++){if(i===4||i===8)o+=\"-\";o+=a[Math.floor(Math.random()*a.length)];}c.value=o;if(navigator.clipboard)navigator.clipboard.writeText(o).catch(function(){});s.textContent=\"Generated code (use the same code on your phone): \"+o;};"
+    "document.getElementById(\"sv\").onclick=function(){sendCfg(u.value.trim(),c.value.trim());};</script></body></html>");
+}
 static void handle(int fd) {
   char req[MAX_REQ + 1]; size_t got = 0;
   while (got < MAX_REQ) { ssize_t r = recv(fd, req + got, MAX_REQ - got, 0); if (r <= 0) break; got += (size_t)r; req[got] = 0; if (strstr(req, "\r\n\r\n") || strstr(req, "\n\n")) break; }
   req[got] = 0;
+  int isPost = !strncmp(req, "POST ", 5);
   char *sp1 = strchr(req, ' '), *sp2 = sp1 ? strchr(sp1 + 1, ' ') : NULL;
-  if (!sp1 || !sp2 || strncmp(req, "GET ", 4)) { reply(fd, 404, NULL, NULL, 0); return; }
+  if (!sp1 || !sp2 || (!isPost && strncmp(req, "GET ", 4))) { reply(fd, 404, NULL, NULL, 0); return; }
   *sp2 = 0; char *target = sp1 + 1, *q = strchr(target, '?'); if (q) *q++ = 0;
-  /* /t/<token>, then nothing, /q, /tmdb, /tmdb/set, /trakt or /trakt/set */
+  /* /t/<token>, then nothing, /q, /tmdb, /tmdb/set, /trakt, /trakt/set, /ts, /note, /backup */
   const char *rest = NULL;
   if (!strncmp(target, "/t/", 3) && strlen(target) >= 19 && !strncmp(target + 3, tok, 16)) {
     rest = target + 19;
-    if (*rest && strcmp(rest, "/q") && strcmp(rest, "/p") && strcmp(rest, "/tmdb") && strcmp(rest, "/tmdb/set") && strcmp(rest, "/trakt") && strcmp(rest, "/trakt/set") && strcmp(rest, "/ts") && strcmp(rest, "/ts/set") && strcmp(rest, "/note") && strcmp(rest, "/note/set")) rest = NULL; }
+    if (*rest && strcmp(rest, "/q") && strcmp(rest, "/p") && strcmp(rest, "/tmdb") && strcmp(rest, "/tmdb/set") && strcmp(rest, "/trakt") && strcmp(rest, "/trakt/set") && strcmp(rest, "/ts") && strcmp(rest, "/ts/set") && strcmp(rest, "/note") && strcmp(rest, "/note/set") && strcmp(rest, "/backup") && strcmp(rest, "/backup/export") && strcmp(rest, "/backup/import") && strcmp(rest, "/sync") && strcmp(rest, "/sync/set") && strcmp(rest, "/ai") && strcmp(rest, "/ai/set")) rest = NULL; }
   if (!rest) { if (!strncmp(target, "/t/", 3) || !strcmp(target, "/")) { Buf b = { 0 }; pthread_mutex_lock(&mu); stale_page(&b); pthread_mutex_unlock(&mu); reply(fd, 404, "Content-Type: text/html; charset=utf-8\r\n", b.p, b.n); free(b.p); } else reply(fd, 404, NULL, NULL, 0); return; }
-  if (strcmp(rest, "/q") && strcmp(rest, "/p") && strcmp(rest, "/tmdb/set") && strcmp(rest, "/trakt/set") && strcmp(rest, "/ts/set") && strcmp(rest, "/note/set")) { pthread_mutex_lock(&mu); hits++; pthread_mutex_unlock(&mu); } /* a code was opened */
+  if (strcmp(rest, "/q") && strcmp(rest, "/p") && strcmp(rest, "/tmdb/set") && strcmp(rest, "/trakt/set") && strcmp(rest, "/ts/set") && strcmp(rest, "/note/set") && strcmp(rest, "/backup/export") && strcmp(rest, "/backup/import") && strcmp(rest, "/sync/set") && strcmp(rest, "/ai/set")) { pthread_mutex_lock(&mu); hits++; pthread_mutex_unlock(&mu); } /* a code was opened */
+  if (!strcmp(rest, "/sync/set")) {
+    char u[320], c[160]; qparam(q, "url", u, sizeof u); qparam(q, "code", c, sizeof c);
+    int ok = strlen(c) >= 6 && (!strncasecmp(u, "http://", 7) || !strncasecmp(u, "https://", 8) || !strcasecmp(u, "github") || !strcasecmp(u, "gist"));
+    if (ok) { pthread_mutex_lock(&mu); snprintf(syncNewUrl, sizeof syncNewUrl, "%s", u); snprintf(syncNewCode, sizeof syncNewCode, "%s", c); syncPending = 1; pthread_mutex_unlock(&mu); }
+    reply(fd, ok ? 204 : 400, NULL, NULL, 0); return;
+  }
+  if (!strcmp(rest, "/backup/export")) {
+    pthread_mutex_lock(&mu); char *cp = bkSnap ? strdup(bkSnap) : strdup("{}"); pthread_mutex_unlock(&mu);
+    reply(fd, 200, "Content-Type: application/json; charset=utf-8\r\nContent-Disposition: attachment; filename=\"stremio-origin-backup.json\"\r\n", cp, cp ? strlen(cp) : 0);
+    free(cp); return;
+  }
+  if (!strcmp(rest, "/backup/import") && isPost) {
+    char *hb = strstr(sp2 + 1, "\r\n\r\n"); int hl = 4; if (!hb) { hb = strstr(sp2 + 1, "\n\n"); hl = 2; }
+    long cl = 0; { const char *p = sp2 + 1; while (p && (!hb || p < hb)) { if (!strncasecmp(p, "content-length:", 15)) { cl = atol(p + 15); break; } p = strchr(p, '\n'); if (p) p++; } }
+    if (!hb || cl <= 0 || cl > 262144) { reply(fd, 400, NULL, NULL, 0); return; }
+    size_t have = got - (size_t)((hb + hl) - req);
+    char *body = malloc((size_t)cl + 1); if (!body) { reply(fd, 500, NULL, NULL, 0); return; }
+    if (have > (size_t)cl) have = (size_t)cl;
+    if (have) memcpy(body, hb + hl, have);
+    while (have < (size_t)cl) { ssize_t r = recv(fd, body + have, (size_t)cl - have, 0); if (r <= 0) break; have += (size_t)r; }
+    body[have] = 0;
+    int ok = have > 1 && body[0] == '{';
+    if (ok) { pthread_mutex_lock(&mu); free(bkRestore); bkRestore = body; pthread_mutex_unlock(&mu); } else free(body);
+    reply(fd, ok ? 204 : 400, NULL, NULL, 0); return;
+  }
   if (!strcmp(rest, "/ts/set")) { char key[1024]; qparam(q, "key", key, sizeof key); pthread_mutex_lock(&mu); int (*fn)(const char *) = tsFn; pthread_mutex_unlock(&mu); reply(fd, fn && fn(key) ? 204 : 400, NULL, NULL, 0); return; }
+  if (!strcmp(rest, "/ai/set")) { /* queue AI config under mutex for main-thread ai_poll() */
+    char pv[32], key[320], mdl[128], u[320]; qparam(q, "provider", pv, sizeof pv); qparam(q, "key", key, sizeof key); qparam(q, "model", mdl, sizeof mdl); qparam(q, "url", u, sizeof u);
+    if (!strcasecmp(pv, "gemini")) snprintf(pv, sizeof pv, "gemini"); else if (!strcasecmp(pv, "ollama") || !strcasecmp(pv, "local")) snprintf(pv, sizeof pv, "ollama"); else snprintf(pv, sizeof pv, "openai");
+    pthread_mutex_lock(&mu);
+    int keepKey = !key[0] && aiCurHasKey && !strcmp(pv, aiCurProv) && !strcmp(u, aiCurUrl);
+    int ok = !strcmp(pv, "ollama") ? (strlen(u) >= 8 && (!strncasecmp(u, "http://", 7) || !strncasecmp(u, "https://", 8))) : (strlen(key) >= 6 || keepKey);
+    if (ok) {
+      snprintf(aiNewProv, sizeof aiNewProv, "%s", pv);
+      snprintf(aiNewKey, sizeof aiNewKey, "%s", key);
+      snprintf(aiNewModel, sizeof aiNewModel, "%s", mdl);
+      snprintf(aiNewUrl, sizeof aiNewUrl, "%s", u);
+      aiPending = 1;
+    }
+    pthread_mutex_unlock(&mu);
+    reply(fd, ok ? 204 : 400, NULL, NULL, 0); return;
+  }
   if (!strcmp(rest, "/tmdb/set") || !strcmp(rest, "/trakt/set")) {
-    char key[1024]; qparam(q, "key", key, sizeof key);
+    char key[1024], sec[256] = "", combined[1300]; qparam(q, "key", key, sizeof key);
+    if (!strcmp(rest, "/trakt/set")) { qparam(q, "secret", sec, sizeof sec); snprintf(combined, sizeof combined, sec[0] ? "%s\n%s" : "%s", key, sec); }
+    else snprintf(combined, sizeof combined, "%s", key);
     pthread_mutex_lock(&mu); int (*fn)(const char *) = rest[1] == 't' && rest[2] == 'm' ? keyFn : traktFn; pthread_mutex_unlock(&mu);
-    reply(fd, fn && fn(key) ? 204 : 400, NULL, NULL, 0); return; }
+    reply(fd, fn && fn(combined) ? 204 : 400, NULL, NULL, 0); return; }
   if (!strcmp(rest, "/p")) { /* a playback link: kept for the app to play (only a link: an address or a magnet) */
     char raw[4200], t[2100]; qparam(q, "url", raw, sizeof raw); clean_text(raw, t, sizeof t);
     int ok = !strncasecmp(t, "http://", 7) || !strncasecmp(t, "https://", 8) || !strncasecmp(t, "magnet:", 7);
@@ -215,7 +351,7 @@ static void handle(int fd) {
     pthread_mutex_lock(&mu); typed.seq++; snprintf(typed.text, sizeof typed.text, "%s", t); pthread_mutex_unlock(&mu);
     reply(fd, 204, NULL, NULL, 0); return; }
   Buf b = { 0 };
-  pthread_mutex_lock(&mu); if (!strcmp(rest, "/tmdb")) tmdb_page(&b); else if (!strcmp(rest, "/trakt")) trakt_page(&b); else if (!strcmp(rest, "/ts")) ts_page(&b); else if (!strcmp(rest, "/note")) note_page(&b); else search_page(&b); pthread_mutex_unlock(&mu);
+  pthread_mutex_lock(&mu); if (!strcmp(rest, "/tmdb")) tmdb_page(&b); else if (!strcmp(rest, "/ai")) ai_page(&b); else if (!strcmp(rest, "/trakt")) trakt_page(&b); else if (!strcmp(rest, "/ts")) ts_page(&b); else if (!strcmp(rest, "/note")) note_page(&b); else if (!strcmp(rest, "/backup")) backup_page(&b); else if (!strcmp(rest, "/sync")) sync_page(&b); else search_page(&b); pthread_mutex_unlock(&mu);
   reply(fd, 200, "Content-Type: text/html; charset=utf-8\r\n", b.p, b.n); free(b.p);
 }
 static void *conn_main(void *arg) {
@@ -311,3 +447,30 @@ unsigned httpd_hits(void) { pthread_mutex_lock(&mu); unsigned h = hits; pthread_
 void httpd_set_key_handler(int (*fn)(const char *key)) { pthread_mutex_lock(&mu); keyFn = fn; pthread_mutex_unlock(&mu); }
 void httpd_set_trakt_handler(int (*fn)(const char *key)) { pthread_mutex_lock(&mu); traktFn = fn; pthread_mutex_unlock(&mu); }
 void httpd_set_ts_handler(int (*fn)(const char *key)) { pthread_mutex_lock(&mu); tsFn = fn; pthread_mutex_unlock(&mu); }
+void httpd_set_ai_cur(const char *provider, const char *model, const char *url, int hasKey) {
+  pthread_mutex_lock(&mu);
+  snprintf(aiCurProv, sizeof aiCurProv, "%s", provider ? provider : "gemini");
+  snprintf(aiCurModel, sizeof aiCurModel, "%s", model ? model : "");
+  snprintf(aiCurUrl, sizeof aiCurUrl, "%s", url ? url : "");
+  aiCurHasKey = hasKey ? 1 : 0;
+  pthread_mutex_unlock(&mu);
+}
+int httpd_take_ai_cfg(char *provider, size_t pc, char *key, size_t kc, char *model, size_t mc, char *url, size_t uc) {
+  pthread_mutex_lock(&mu); int ok = aiPending;
+  if (ok) {
+    aiPending = 0;
+    if (provider && pc) snprintf(provider, pc, "%s", aiNewProv);
+    if (key && kc) snprintf(key, kc, "%s", aiNewKey);
+    if (model && mc) snprintf(model, mc, "%s", aiNewModel);
+    if (url && uc) snprintf(url, uc, "%s", aiNewUrl);
+  }
+  pthread_mutex_unlock(&mu); return ok;
+}
+void httpd_set_backup_snapshot(const char *json) { pthread_mutex_lock(&mu); free(bkSnap); bkSnap = json ? strdup(json) : NULL; pthread_mutex_unlock(&mu); }
+int httpd_take_restore(char **outJson) { pthread_mutex_lock(&mu); char *r = bkRestore; bkRestore = NULL; pthread_mutex_unlock(&mu); if (!r) return 0; if (outJson) *outJson = r; else free(r); return 1; }
+void httpd_set_sync_cur(const char *url, const char *code) { pthread_mutex_lock(&mu); snprintf(syncCurUrl, sizeof syncCurUrl, "%s", url ? url : ""); snprintf(syncCurCode, sizeof syncCurCode, "%s", code ? code : ""); pthread_mutex_unlock(&mu); }
+int httpd_take_sync_cfg(char *url, size_t uc, char *code, size_t cc) {
+  pthread_mutex_lock(&mu); int ok = syncPending;
+  if (ok) { syncPending = 0; if (url && uc) snprintf(url, uc, "%s", syncNewUrl); if (code && cc) snprintf(code, cc, "%s", syncNewCode); }
+  pthread_mutex_unlock(&mu); return ok;
+}

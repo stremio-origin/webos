@@ -5,6 +5,7 @@
 #ifndef SB_BGTRAILER_H
 #define SB_BGTRAILER_H
 #include "core/stremio.h"
+#include "core/trailer.h"
 
 typedef enum {
   BGT_OFF = 0,   /* nothing */
@@ -41,5 +42,7 @@ void bgt_release_now(void);         /* the player is about to load: hidden and u
 void bgt_playing(void);             /* the backend shows its first frame */
 void bgt_ended(void);               /* it ended (or failed for good) */
 void bgt_failed(void);              /* it failed: before it shows, the next lower MP4 is tried (1080p -> 720p -> 480p); else as ended */
+int  bgt_active_trailer(Trailer *out, char *url, size_t ucap, char *id, size_t icap, char *type, size_t tcap); /* active resolved trailer for seamless fullscreen handover */
+void bgt_adopted(void);             /* player adopted the live decoder: reset state without hiding/unloading */
 BgtState bgt_state(void);
 #endif

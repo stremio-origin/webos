@@ -67,7 +67,7 @@ typedef struct Img {
   int urgent;                                   /* the picture the screen waits on (a backdrop): it goes up first, in bigger bands */
   int pin;                                      /* never evicted (title art: small, wanted at once) */
   struct Img *dnext; int inDone;                /* decoded, waiting for upload (inDone: in that list now) */
-  int wantPal, palAlpha, palReady; Palette pal;       /* the colours of the picture, asked for by the accent */
+  int wantPal, palAlpha, palReady, palQ; Palette pal;       /* the colours of the picture, asked for by the accent */
   int wantTex;                                  /* someone draws it (a picture only asked for its colours is never uploaded) */
   unsigned lastUse;
   int fails; double failAt; int gone;           /* failed loads so far, and when the last one failed: asked again, it tries once more after a wait; gone: the host said it does not exist (never asked again) */
@@ -354,6 +354,7 @@ void img_prefetch_pri(const char *url, int w, int h) {
   /* the last ones kept (a logo at its drawn size is ~360 KB): as many as an eighth of the picture budget holds, 8 to 32
      (32 on a 40 MB TV was a third of its budget, and the posters on screen were let go for them) */
   static Img *pinned[32]; static int pn; int cap = (int)(budgetBytes / 8 / (360L * 1024)); cap = cap < 8 ? 8 : cap > 32 ? 32 : cap;
+  for (int k = cap; k < 32; k++) if (pinned[k]) { pinned[k]->pin = 0; pinned[k] = NULL; }
   if (!im->pin) { if (pn >= cap) pn = 0; if (pinned[pn]) pinned[pn]->pin = 0; pinned[pn] = im; pn = (pn + 1) % cap; im->pin = 1; }
 }
 /* the colours of a picture: 1 when known (out filled), 0 while it loads, -1 when it cannot be loaded */
@@ -364,7 +365,8 @@ int img_palette(const char *url, int w, int h, int alpha, Palette *out) {
   if (im->state == 3) return -1;
   if (im->palReady) { *out = im->pal; return 1; }
   if (!im->wantPal) { im->wantPal = 1; im->palAlpha = alpha;
-    if ((im->state == 2 || im->tex) && !im->px) { /* already decoded without it: load again for the colours (not while its pixels wait to go up) */
+    if ((im->state == 2 || im->tex) && !im->px && !im->palQ) { /* already decoded without it: load again for the colours (once) */
+      im->palQ = 1;
       pthread_mutex_lock(&mu); if (qn < 1024) { q_push(im, 0); pthread_cond_signal(&cv); } pthread_mutex_unlock(&mu); } }
   return 0;
 }
@@ -403,7 +405,7 @@ void img_pump(void) {
     if (sent && (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / hz > (BUD > UP_BUDGET ? 8.0 : 6.0)) return; /* first uploads also allocate: time counts too */
     pthread_mutex_lock(&mu); Img *im = done_pop(); pthread_mutex_unlock(&mu);
     if (!im) return;
-    if (im->px && (im->tex || !im->wantTex)) { free(im->px); im->px = NULL; continue; } /* a reload for the colours only, or nobody draws it */
+    if (im->px && (im->tex || !im->wantTex || (!im->pin && !im->urgent && frameNo - im->lastUse > 90))) { free(im->px); im->px = NULL; if (!im->tex) im->wantTex = 0; continue; } /* off-screen >1.5s, colours-only, or already uploaded */
     if (!im->px) continue;
     long bytes = (long)im->pw * im->ph * im->pch;
     long cap = im->urgent ? UP_URGENT : BUD;
@@ -420,7 +422,7 @@ void img_release_unused(int keepMb) {
     unsigned oldest = 0xffffffffu;
     for (int b = 0; b < BUCKETS; b++) for (Img *i = table[b]; i; i = i->next) if (i->tex && !i->pin && i->lastUse < oldest) oldest = i->lastUse;
     if (oldest == 0xffffffffu) return;
-    if (frameNo - oldest < (pass < 4 ? 120u : 3u)) { if (pass < 4 && usedBytes > keep + keep / 8) { pass = 3; continue; } return; } /* what was on screen in the last 2 s stays (a step back never reloads it); a real overflow (an eighth over) takes what was not drawn in the last 3 frames: before, that step was never reached once all were that recent, and a fast scroll went to 67 of 40 MB (Android TV's stress loops) */
+    if (frameNo - oldest < (pass < 4 ? 120u : 1u)) { if (pass < 4 && usedBytes > keep) { pass = 3; continue; } return; } /* what was on screen in the last 2 s stays unless over budget, then any non-current-frame texture may go */
     for (int b = 0; b < BUCKETS; b++) for (Img *i = table[b]; i; i = i->next)
       if (i->tex && !i->pin && i->lastUse <= oldest + 30) { gfx_tex_recycle(i->tex, i->pw, i->ph, i->pch, 1); i->tex = 0; usedBytes -= i->bytes; i->bytes = 0; i->evictAt = mono_s(); stEvict++;
         /* loaded again (from its small copy) only when it is asked for again: queueing it at once made a loop under

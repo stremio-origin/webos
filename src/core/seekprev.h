@@ -58,4 +58,8 @@ void sp_source_idle(void);           /* nothing plays now: it reads freely */
 int  sp_verify_start(MkvSession *film, MkvSession *copy); /* the same cut? on a thread of its own */
 int  sp_verify_state(double *off);   /* 0 running, 1 the same (off), -1 not, -2 none */
 void sp_verify_reset(void);
+/* Ambient cinema light helper: samples a 16x9 RGB color grid from the nearest decoded preview keyframe
+   near playback time t (zero extra network/decoding; cached per keyframe) and reports detected symmetric
+   baked-in letterbox bar fractions (0..0.18). Returns 1 if a live scene frame was sampled, 0 otherwise. */
+int  sp_ambient_sample(double t, unsigned char outRgb[16 * 9 * 3], float *barTop, float *barBot);
 #endif

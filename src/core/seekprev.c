@@ -444,7 +444,7 @@ int sp_torrents(void) { return prev_enabled() && !strcmp(store_get("seekPreviews
 static void ctx_close(void) { spHold = 0; /* (the film gone: no conversion of it to wait for) */ pthread_mutex_lock(&gmu); Ctx *c = cur; cur = NULL; pthread_mutex_unlock(&gmu); if (!c) return;
   pthread_mutex_lock(&c->mu); if (!c->partial || c->tor) cache_save(c); c->stop = 1; pthread_cond_broadcast(&c->cv);
   fprintf(stderr, "[seekprev] closed: %d pictures, %d none, %ld KB read in %.0f s, %.0f ms CPU each\n", c->got, c->fails, c->bytes / 1024, mono() - c->t0, c->meanMs); pthread_mutex_unlock(&c->mu); ctx_drop(c);
-  for (int i = 0; i < NTEX; i++) texKA[i] = -1; shownK = -1; }
+  for (int i = 0; i < NTEX; i++) { if (texA[i]) { gfx_tex_free(texA[i]); texA[i] = 0; } texKA[i] = -1; texWA[i] = texHA[i] = 0; } shownK = -1; }
 void sp_close(void) { ctx_close(); }
 static void link_for(Ctx *c, double mbps);
 static void reuse_start(Ctx *c);
@@ -478,7 +478,7 @@ static Ctx *ctx_make(MkvSession *m, const char *key, int partial, int prep, doub
   if (partial && !prep && sp_torrents() && !strncmp(mkv_url(m), "http://127.0.0.1", 16)) { /* a torrent through the engine: its keyframes read as previews (lowest priority, never the playhead) */
     char u[600]; snprintf(u, sizeof u, "%s%spreview", mkv_url(m), strchr(mkv_url(m), '?') ? "&" : "?"); mkv_set_key_url(m, u); c->tor = 1; c->multi = 0; c->capBytes = 500L << 20; }
   c->prep = prep; if (!partial || c->tor) cache_load(c); /* (opened before: its pictures at once) */
-  pthread_mutex_init(&c->mu, NULL); pthread_cond_init(&c->cv, NULL); int nf = c->tor ? 3 : prep == 1 || partial || (sp_metered && sp_metered()) ? 1 : 4; /* (a torrent: three preview reads at once, each one piece at the lowest priority) */ c->lanes = nf < 3 ? nf : 3; if (c->tight) c->lanes = 1; else if (c->heavy && c->lanes > 2) c->lanes = 2; c->multi = c->tor ? 0 : -1; /* (the wait is the server's answer, not the phone: six at once for the first pass) */ c->refs = 1 + nf + 1;
+  pthread_mutex_init(&c->mu, NULL); pthread_cond_init(&c->cv, NULL); int nf = c->tor ? 3 : prep == 1 || partial || (sp_metered && sp_metered()) ? 1 : c->heavy ? 2 : 3; /* avoid concurrent connection storms on heavy 4K remux / debrid / LAN servers */ c->lanes = nf < 3 ? nf : 3; if (c->tight) c->lanes = 1; else if (c->heavy && c->lanes > 2) c->lanes = 2; c->multi = c->tor ? 0 : -1; c->refs = 1 + nf + 1;
   for (int i = 0; i < nf; i++) { pthread_t a; if (pthread_create(&a, NULL, fetch_run, c)) c->refs--; else pthread_detach(a); } { pthread_t b; if (pthread_create(&b, NULL, decode_run, c)) c->refs--; else pthread_detach(b); }
 #ifndef SB_PHONE
   if (!partial) { c->refs++; pthread_t b2; if (pthread_create(&b2, NULL, decode_run, c)) c->refs--; else pthread_detach(b2); } /* (a TV: a second decoder for the held, paused or idle times) */
@@ -604,7 +604,7 @@ static int tex_out(Ctx *c, int slot, int k, int kb, int exact, double t, double 
   static unsigned upF; static double upMs; if (gfx_frame() != upF) { upF = gfx_frame(); upMs = 0; }
   if (!rgb && texK != k && c->e[k].jpg && (upMs == 0 || upMs < 3)) { double u0 = mono(); int x, y, n; unsigned char *px = stbi_load_from_memory(c->e[k].jpg, c->e[k].len, &x, &y, &n, 3);
     if (px && x == W && y == H) { unsigned char *cp = malloc((size_t)x * y * 3); if (cp) { memcpy(cp, px, (size_t)x * y * 3); ring_put(c, k, cp); rgb = cp; } } if (px) stbi_image_free(px); upMs += (mono() - u0) * 1000 + 0.001; }
-  if (rgb && texK != k) { if (!tex || texW != W || texH < H) { if (tex) gfx_tex_free(tex); unsigned char *z = calloc((size_t)W * W, 3); tex = z ? gfx_tex_create(z, W, W, 3, 1) : 0; free(z); texW = W; texH = W; }
+  if (rgb && texK != k) { if (!tex || texW != W || texH != H) { if (tex) gfx_tex_free(tex); unsigned char *z = calloc((size_t)W * H, 3); tex = z ? gfx_tex_create(z, W, H, 3, 1) : 0; free(z); texW = W; texH = H; }
     if (tex) { gfx_tex_update(tex, rgb, 0, 0, W, H, 3); texK = k; { static Ctx *bc; static int seen[16], ns; if (bc != c) { bc = c; ns = 0; } int dup = 0; for (int i = 0; i < ns; i++) if (seen[i] == k) dup = 1; /* (each picture learnt from once: the same dark one counted three times cropped to a band) */
         if (!dup && c->barN < 16) { if (ns < 16) seen[ns++] = k; bars_learn(c, rgb); } } } }
   if (texK == k) ok = 1;
@@ -958,3 +958,127 @@ int sp_selftest(void) {
   /* 9. the same-cut check (every quarter) and another release's pictures */
   st_cut_cases();
   fprintf(stderr, stFails ? "[sp-selftest] %d of %d checks FAILED\n" : "[sp-selftest] all ok (%d checks)\n", stFails ? stFails : stChecks, stChecks); return stFails == 0; }
+
+/* ---- Ambient Light scene sampler: zero-jank 16x9 RGB grid + baked-in letterbox fractions from seekprev ---- */
+static void sp_amb_downsample(const unsigned char *rgb, int W, int H, int bt, int bb, unsigned char out[16 * 9 * 3]) {
+  int y0 = bt, y1 = H - bb;
+  if (y1 - y0 < 9) { y0 = 0; y1 = H; }
+  int ah = y1 - y0;
+  for (int gy = 0; gy < 9; gy++) {
+    int py0 = y0 + (gy * ah) / 9, py1 = y0 + ((gy + 1) * ah) / 9;
+    if (py1 <= py0) py1 = py0 + 1;
+    if (py1 > y1) py1 = y1;
+    for (int gx = 0; gx < 16; gx++) {
+      int px0 = (gx * W) / 16, px1 = ((gx + 1) * W) / 16;
+      if (px1 <= px0) px1 = px0 + 1;
+      if (px1 > W) px1 = W;
+      long sr = 0, sg = 0, sb = 0, cnt = 0;
+      int stepY = (py1 - py0) > 12 ? 2 : 1, stepX = (px1 - px0) > 12 ? 2 : 1;
+      for (int y = py0; y < py1; y += stepY) {
+        const unsigned char *row = rgb + (size_t)y * (size_t)W * 3;
+        for (int x = px0; x < px1; x += stepX) {
+          sr += row[x * 3]; sg += row[x * 3 + 1]; sb += row[x * 3 + 2]; cnt++;
+        }
+      }
+      unsigned char *dst = out + (gy * 16 + gx) * 3;
+      if (cnt > 0) { dst[0] = (unsigned char)(sr / cnt); dst[1] = (unsigned char)(sg / cnt); dst[2] = (unsigned char)(sb / cnt); }
+      else { dst[0] = dst[1] = dst[2] = 0; }
+    }
+  }
+}
+int sp_ambient_sample(double t, unsigned char outRgb[16 * 9 * 3], float *barTop, float *barBot) {
+  if (barTop) *barTop = 0.0f;
+  if (barBot) *barBot = 0.0f;
+  if (!outRgb || spMemLvl >= 2) return 0;
+  static const Ctx *lastC; static int lastK = -1, lastValid;
+  static unsigned char lastGrid[16 * 9 * 3];
+  static int learnedK[16], nLearned;
+  pthread_mutex_lock(&gmu);
+  Ctx *c = cur;
+  if (!c) { pthread_mutex_unlock(&gmu); lastC = NULL; lastK = -1; lastValid = 0; nLearned = 0; return 0; }
+  pthread_mutex_lock(&c->mu);
+  c->refs++;
+  pthread_mutex_unlock(&gmu);
+
+  int W = c->W, H = c->H;
+  if (c != lastC) { lastC = c; lastK = -1; lastValid = 0; nLearned = 0; }
+  /* Report symmetric baked-in letterbox bars once 3+ frames confirm them */
+  int bt = 0, bb = 0;
+  if (H > 16 && c->barN >= 3) {
+    bt = c->barT; bb = c->barB;
+    int maxB = H * 18 / 100;
+    if (bt > maxB) bt = maxB;
+    if (bb > maxB) bb = maxB;
+    int minB = H * 45 / 1000; /* >= 4.5% of height */
+    int symTol = H * 45 / 1000 + 2;
+    if (bt >= minB && bb >= minB && abs(bt - bb) <= symTol) {
+      if (barTop) *barTop = (float)bt / (float)H;
+      if (barBot) *barBot = (float)bb / (float)H;
+    } else {
+      bt = 0; bb = 0;
+    }
+  }
+  int k = -1;
+  if (c->nk > 0 && W > 16 && H > 16) {
+    int kb = key_at_or_before(c, t);
+    int a = -1, b = -1;
+    for (int j = kb; j >= 0 && a < 0; j--) if (c->e[j].st == 2 && c->e[j].jpg) a = j;
+    for (int j = kb + 1; j < c->nk && b < 0; j++) if (c->e[j].st == 2 && c->e[j].jpg) b = j;
+    int best = a < 0 ? b : b < 0 ? a : (t - c->kt[a] <= c->kt[b] - t ? a : b);
+    if (best >= 0 && fabs(c->kt[best] - t) <= 24.0) k = best;
+  }
+  if (k < 0) { pthread_mutex_unlock(&c->mu); ctx_drop(c); return 0; }
+  if (lastValid && lastK == k) {
+    memcpy(outRgb, lastGrid, sizeof lastGrid);
+    pthread_mutex_unlock(&c->mu); ctx_drop(c);
+    return 1;
+  }
+  /* Fast path: already decoded in ring[] */
+  const unsigned char *ringRgb = NULL;
+  for (int i = 0; i < RING; i++) if (c->ring[i].rgb && c->ring[i].k == k) { ringRgb = c->ring[i].rgb; break; }
+  if (ringRgb) {
+    sp_amb_downsample(ringRgb, W, H, bt, bb, lastGrid);
+    int dup = 0; for (int i = 0; i < nLearned; i++) if (learnedK[i] == k) dup = 1;
+    if (!dup && c->barN < 16) { if (nLearned < 16) learnedK[nLearned++] = k; bars_learn(c, ringRgb); }
+    lastK = k; lastValid = 1;
+    memcpy(outRgb, lastGrid, sizeof lastGrid);
+    pthread_mutex_unlock(&c->mu); ctx_drop(c);
+    return 1;
+  }
+  /* Slow path (once per keyframe transition, ~0.5 ms): copy JPEG bytes out, decode unlocked */
+  unsigned char *jcopy = NULL; int jlen = 0;
+  if (c->e[k].jpg && c->e[k].len > 0 && c->e[k].len < (1 << 20)) {
+    jlen = c->e[k].len;
+    jcopy = malloc((size_t)jlen);
+    if (jcopy) memcpy(jcopy, c->e[k].jpg, (size_t)jlen);
+  }
+  pthread_mutex_unlock(&c->mu);
+  if (!jcopy) { ctx_drop(c); return 0; }
+  int dw = 0, dh = 0, dn = 0;
+  unsigned char *px = stbi_load_from_memory(jcopy, jlen, &dw, &dh, &dn, 3);
+  free(jcopy);
+  if (!px || dw != W || dh != H) {
+    if (px) stbi_image_free(px);
+    ctx_drop(c);
+    return 0;
+  }
+  pthread_mutex_lock(&c->mu);
+  int dup = 0; for (int i = 0; i < nLearned; i++) if (learnedK[i] == k) dup = 1;
+  if (!dup && c->barN < 16) { if (nLearned < 16) learnedK[nLearned++] = k; bars_learn(c, px); }
+  if (H > 16 && c->barN >= 3) {
+    int nbt = c->barT, nbb = c->barB, maxB = H * 18 / 100, minB = H * 45 / 1000, symTol = H * 45 / 1000 + 2;
+    if (nbt > maxB) nbt = maxB; if (nbb > maxB) nbb = maxB;
+    if (nbt >= minB && nbb >= minB && abs(nbt - nbb) <= symTol) {
+      bt = nbt; bb = nbb;
+      if (barTop) *barTop = (float)bt / (float)H;
+      if (barBot) *barBot = (float)bb / (float)H;
+    }
+  }
+  pthread_mutex_unlock(&c->mu);
+  sp_amb_downsample(px, W, H, bt, bb, lastGrid);
+  stbi_image_free(px);
+  lastK = k; lastValid = 1;
+  memcpy(outRgb, lastGrid, sizeof lastGrid);
+  ctx_drop(c);
+  return 1;
+}

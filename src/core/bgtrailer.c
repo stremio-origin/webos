@@ -12,6 +12,7 @@ enum { S_OFF, S_META, S_FIND, S_LOAD, S_SHOW, S_GONE };
 static BgtHooks H; static int st, idleOn; static unsigned gen, tok;
 static double lastCheck, hiddenAt, memAt, loadAt; static char tid[SB_ID], ttype[16];
 static char down[2][2048]; static int nDown, iDown; /* the lower MP4s still to fall back to (720p, then 480p) */
+static Trailer curTr; static char curUrl[2048]; static int curHas;
 static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
 void bgt_init(const BgtHooks *h) { if (h) H = *h; }
@@ -22,6 +23,7 @@ BgtState bgt_state(void) { static const BgtState m[] = { BGT_OFF, BGT_WAIT, BGT_
    the pipeline in the key handler made the next frame late) */
 static void stop_soft(void) {
   gen++; if (tok) { trailer_cancel(tok); tok = 0; }
+  curHas = 0;
   if (st == S_LOAD || st == S_SHOW) {
     int was = st == S_SHOW; if (H.hide) H.hide(!was, H.ud);
     st = S_GONE; hiddenAt = now_s() + (was ? 0.46 : 0); /* it was showing: the picture fades back over it first */
@@ -29,9 +31,26 @@ static void stop_soft(void) {
 }
 void bgt_release_now(void) {
   gen++; if (tok) { trailer_cancel(tok); tok = 0; }
+  curHas = 0;
   if (st == S_LOAD || st == S_SHOW) { if (H.hide) H.hide(1, H.ud); }
   if (st == S_LOAD || st == S_SHOW || st == S_GONE) { if (H.unload) H.unload(H.ud); }
   st = S_OFF;
+}
+void bgt_adopted(void) {
+  gen++; if (tok) { trailer_cancel(tok); tok = 0; }
+  idleOn = 0; curHas = 0; st = S_OFF;
+}
+int bgt_active_trailer(Trailer *out, char *url, size_t ucap, char *id, size_t icap, char *type, size_t tcap) {
+  if (!curHas || (st != S_LOAD && st != S_SHOW) || !curUrl[0]) return 0;
+  if (out) {
+    *out = curTr;
+    memset(out->down, 0, sizeof out->down);
+    for (int i = iDown, k = 0; i < nDown && k < 2; i++, k++) snprintf(out->down[k], sizeof out->down[0], "%s", down[i]);
+  }
+  if (url && ucap) snprintf(url, ucap, "%s", curUrl);
+  if (id && icap) snprintf(id, icap, "%s", tid);
+  if (type && tcap) snprintf(type, tcap, "%s", ttype);
+  return 1;
 }
 void bgt_key(void) { if (idleOn || st != S_OFF) { if (st == S_LOAD || st == S_SHOW) fprintf(stderr, "[btr] stop: input\n"); idleOn = 0; stop_soft(); } }
 void bgt_now(void) { lastCheck = 0; }
@@ -42,7 +61,9 @@ void bgt_ended(void) { if (st == S_LOAD || st == S_SHOW) { fprintf(stderr, "[btr
 static int step_down(const char *why) {
   if (st != S_LOAD || iDown >= nDown || !H.load) return 0;
   fprintf(stderr, "[btr] %s: the lower one (%d of %d)\n", why, iDown + 1, nDown); loadAt = now_s();
-  H.load(down[iDown++], "video/mp4", tid, H.ud); return 1; }
+  const char *nextU = down[iDown++];
+  snprintf(curUrl, sizeof curUrl, "%s", nextU);
+  H.load(nextU, "video/mp4", tid, H.ud); return 1; }
 void bgt_failed(void) { if (!step_down("failed")) bgt_ended(); }
 
 static void on_found(const Trailer *t, const char *err, void *ud) {
@@ -51,6 +72,7 @@ static void on_found(const Trailer *t, const char *err, void *ud) {
   if (!t || !idleOn) { st = S_OFF; return; }
   /* the setting decides, not the free memory (the TV makes room for its own player); the free memory is only logged */
   nDown = 0; iDown = 0; for (int i = 0; i < 2; i++) if (t->down[i][0]) snprintf(down[nDown++], sizeof down[0], "%s", t->down[i]);
+  curTr = *t; snprintf(curUrl, sizeof curUrl, "%s", t->url); curHas = 1;
   st = S_LOAD; memAt = now_s() + 10; loadAt = now_s(); fprintf(stderr, "[btr] load %s (%s, %d lower to fall back to), %d MB free\n", tid, t->mime, nDown, plat_mem_free_mb());
   if (H.load) H.load(t->url, t->mime, tid, H.ud);
 }
@@ -74,7 +96,8 @@ void bgt_tick(const BgtView *v) {
   if (t - lastCheck < 1) return;
   lastCheck = t;
   if (st == S_LOAD && t - loadAt > 12) step_down("not started after 12 s"); /* (a sharp one the link can't bring in time) */
-  int idle = v->idle > (v->wait > 0 ? v->wait : 5) && v->browsing && v->focused && !v->blocked;
+  float defWait = (float)atoi(store_get("bgTrailerDelay", "5")); if (defWait < 2) defWait = 2; if (defWait > 15) defWait = 15;
+  int idle = v->idle > (v->wait > 0 ? v->wait : defWait) && v->browsing && v->focused && !v->blocked;
   if (idle && !idleOn) { idleOn = 1; try_start(v); }
   else if (!idle && idleOn) { if (st == S_LOAD || st == S_SHOW) fprintf(stderr, "[btr] stop: idle %.1f s, board %d, focused %d, blocked %d\n", v->idle, v->browsing, v->focused != NULL, v->blocked); idleOn = 0; stop_soft(); }
 }

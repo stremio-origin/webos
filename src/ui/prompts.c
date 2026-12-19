@@ -40,7 +40,17 @@ void ui_next_card(float right, float bottom, float s, const NextCardSpec *c, flo
   if (ox) *ox = cx; if (oy) *oy = cy; if (ow) *ow = cw; if (oh) *oh = ch;
   lglass_shell(cx, cy, cw, ch, 28 * s, RGBA(14, 12, 22, 220), 1);
   float ax = cx + 16 * s, ay = cy + 16 * s; GLuint t = c->art && c->art[0] ? img_get_shaped(c->art, (int)(cw - 32 * s), (int)artH, 18 * s, 1) : 0; ph_picture(t, ax, ay, cw - 32 * s, artH, 18 * s, WHITE_A(255));
-  if (c->autoK >= 0) { gfx_clip_push(ax, ay + artH - 6 * s, (cw - 32 * s) * c->autoK, 6 * s); gfx_rrect(ax, ay + artH - 24 * s, cw - 32 * s, 24 * s, 18 * s, ACC2); gfx_clip_pop(); } /* the countdown: a bar under the picture */
+  if (c->autoK >= 0) {
+    gfx_clip_push(ax, ay + artH - 6 * s, (cw - 32 * s) * c->autoK, 6 * s); gfx_rrect(ax, ay + artH - 24 * s, cw - 32 * s, 24 * s, 18 * s, ACC2); gfx_clip_pop();
+    /* circular countdown ring badge in top-right corner of episode still */
+    float cr = 24 * s, rcx = ax + (cw - 32 * s) - cr - 14 * s, rcy = ay + cr + 14 * s;
+    gfx_circle(rcx, rcy, cr, RGBA(12, 10, 20, 195));
+    gfx_ring(rcx - cr, rcy - cr, cr * 2, cr * 2, cr, 2.2f * s, WHITE_A(48));
+    int segs = 36, lit = (int)((1.0f - clampf(c->autoK, 0, 1)) * segs + 0.5f);
+    for (int q = 0; q < lit; q++) { float an = -1.5708f + 6.2832f * q / segs; gfx_circle(rcx + cosf(an) * (cr - 2 * s), rcy + sinf(an) * (cr - 2 * s), 2.1f * s, ACC2 | 0xff000000u); }
+    char nb[8]; snprintf(nb, sizeof nb, "%d", c->autoLeft < 0 ? 0 : c->autoLeft);
+    wtext(nb, rcx, rcy - text_line_height(PX(20, s)) / 2.0f, PX(20, s), 800, WHITE_A(250), 0, 0, ALIGN_CENTER);
+  } /* the countdown: bar + circular ring badge */
   float y = ay + artH + 18 * s; float w = wtext(upper_of(c->label), ax + 6 * s, y, PX(21, s), 800, ACC2, 2.0f * s, 0, ALIGN_LEFT);
   if (c->autoK >= 0) { char n[8]; snprintf(n, sizeof n, "%d", c->autoLeft < 0 ? 0 : c->autoLeft); char st[64]; snprintf(st, sizeof st, " · %s", T1("Starts in {n} s", "n", n)); wtext(st, ax + 6 * s + w + (PX(21, s) < TINY ? 4 * s : 0), y, PX(21, s), 600, WHITE_A(204), 0.4f * s, 0, ALIGN_LEFT); }
   y += lh2 + 6 * s;

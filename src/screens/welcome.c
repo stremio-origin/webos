@@ -327,7 +327,7 @@ static void search_page(float a, int typed, float res, float qrRing) {
   text_draw(h, rx, qy, 24, 600, WHITE_A(191), 0, SB_W - 72 - rx, ALIGN_LEFT);
   float gy = qy + text_line_height(24) + 18 + 10 + 12;
   for (int i = 0; i < 8; i++) { float r = cl01(res * 1.6f - i * 0.08f); if (r <= 0.004f) continue; const Item *it = si(i + 1); float x = rx + (i % 4) * 272, y = gy + (i / 4) * 420; gfx_opacity_push(r);
-    GLuint t = it && it->poster[0] ? img_get_shaped(it->poster, 236, 354, 16, 0) : 0; if (!t || !ph_picture(t, x, y, 236, 354, 16, WHITE_A(255))) ph_surface(x, y, 236, 354, 16);
+    GLuint t = it && it->poster[0] ? img_get_shaped(it->poster, 236, 354, 16, 0) : 0; if (!t || !ph_picture(t, x, y, 236, 354, 16, WHITE_A(255))) ph_wait(x, y, 236, 354, 16);
     if (it) text_draw(it->name, x + 2, y + 354 + 12, 25, 600, WHITE_A(217), 0, 232, ALIGN_LEFT); gfx_opacity_pop(); }
   gfx_opacity_pop();
 }

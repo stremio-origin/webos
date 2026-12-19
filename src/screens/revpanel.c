@@ -362,8 +362,8 @@ static void draw_left(float x, float top, int rtl) {
     else if (R.still[0]) { float asp; t = img_get(R.still, 1280, 720, &asp); if (t) { img_cover_uv(asp, LW / STILL_H, 0, &u0, &v0, &u1, &v1); rad = 18; } } /* the page's backdrop, as decoded for it */
     int none = is_ep() && (!R.still[0] || img_shaped_failed(R.still, 589, 331, 18, 1)); /* an episode with no still (not aired, or none was ever made): the episode list's stand-in, never an empty card */
     if (none && R.fb[0] && R.unrel && spoil_blurable(R.fb)) { spoil_picture(R.fb, x, y, LW, STILL_H, 18); spoil_mark(x + LW / 2, y + STILL_H / 2 - 10, 64, 0, 0); t = 0; } /* (not aired: the show's backdrop blurred, the eye on it) */
-    else if (none && R.fb[0]) { ph_surface(x, y, LW, STILL_H, 18); GLuint bt = img_get_shaped(R.fb, 589, 331, 18, 1); if (bt) gfx_image(bt, x, y, LW, STILL_H, 0, WHITE_A(107), 0, 0, 1, 1); t = 0; } /* (aired, no still: the show's backdrop, dimmed) */
-    float sa = none ? 1 : ap(AP_STILL, t != 0); if (!none && sa < 1) ph_surface(x, y, LW, STILL_H, 18); if (t) gfx_image(t, x, y, LW, STILL_H, rad, WHITE_A((int)(255 * sa)), u0, v0, u1, v1); /* (the picture fades in over the waiting look) */
+    else if (none && R.fb[0]) { ph_wait(x, y, LW, STILL_H, 18); GLuint bt = img_get_shaped(R.fb, 589, 331, 18, 1); if (bt) { ph_surface(x, y, LW, STILL_H, 18); gfx_image(bt, x, y, LW, STILL_H, 0, WHITE_A(107), 0, 0, 1, 1); } t = 0; } /* (aired, no still: the show's backdrop, dimmed) */
+    float sa = none ? 1 : ap(AP_STILL, t != 0); if (!none && sa < 1) ph_wait(x, y, LW, STILL_H, 18); if (t) gfx_image(t, x, y, LW, STILL_H, rad, WHITE_A((int)(255 * sa)), u0, v0, u1, v1); /* (the picture fades in over the waiting look) */
     if (t) gfx_rrect_v(x, y + STILL_H * 0.6f, LW, STILL_H * 0.4f, 0, BLACK_A(0), BLACK_A((int)(110 * sa))); }
   /* a season: its own poster on the picture, crossfading as the season changes */
   { float pa = 0; GLuint pt = 0; if (R.spost[0]) { pt = img_get_shaped(R.spost, 170, 255, 12, 1); pa = ap_sig(AP_SPOST, pt != 0, hsh(R.spost)); } else ap(AP_SPOST, 0);

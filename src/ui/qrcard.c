@@ -12,6 +12,8 @@
 #include "core/httpd.h"
 #include "core/tmdb.h"
 #include "core/trakt.h"
+#include "core/ai.h"
+#include "core/store.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -67,7 +69,9 @@ static void draw(void) {
   float x = SB_W / 2 - CW / 2, y = SB_H / 2 - Q.h / 2, cx = SB_W / 2, w = CW - 2 * PAD_X;
   gfx_opacity_push(a); gfx_offset_push(0, dy); gfx_scale_push(sc, sc, cx, SB_H / 2);
   if (glass.ok && glass.a.v >= 0.999f) gfx_shadow_under(x, y + 30, CW, Q.h, 32, 80, BLACK_A(153), x, y, CW, Q.h, 32); else gfx_shadow(x, y + 30, CW, Q.h, 32, 80, BLACK_A(153));
-  sglass_draw(&glass, x, y, CW, Q.h, 32); gfx_ring(x, y, CW, Q.h, 32, 1, WHITE_A(20));
+  sglass_draw(&glass, x, y, CW, Q.h, 32);
+  gfx_rrect_v(x, y, CW, Q.h * 0.36f, 32, WHITE_A(14), WHITE_A(0));
+  gfx_ring(x, y, CW, Q.h, 32, 1.2f, WHITE_A(36));
   float yy = y + PAD_T;
   if (Q.done) {
     float ta = Q.tick.on ? timer_x(&Q.tick) : 1; /* the tick fades in */
@@ -123,6 +127,19 @@ void qrcard_show_tmdb(void (*onClose)(int hasKey, void *ud), void *ud) {
   o.check = tmdb_check; o.doneTitle = T("Key saved"); o.doneSub = T("Titles and descriptions now come in your language"); o.doneHold = 1.6f;
   o.onClose = tmdb_closed;
   qrcard_show(&o); tm.cb = onClose; tm.ud = ud; tm.gen = tmdb_generation();
+}
+/* Settings > Keys > AI assistant: the provider and its key; the card goes once one is saved from the phone */
+static struct { void (*cb)(int, void *); void *ud; unsigned gen; } ai;
+static int ai_check(void *ud) { (void)ud; ai_poll(); return ai_enabled() && ai_generation() != ai.gen; }
+static void ai_closed(void *ud) { (void)ud; ai_poll(); void (*cb)(int, void *) = ai.cb; ai.cb = NULL; if (cb) cb(ai_enabled(), ai.ud); }
+void qrcard_show_ai(void (*onClose)(int hasKey, void *ud), void *ud) {
+  httpd_set_ai_cur(ai_provider(), ai_model(), store_get("aiUrl", ""), ai_has_key());
+  char url[600]; httpd_url("/ai", url, sizeof url);
+  QrCardOpts o; memset(&o, 0, sizeof o);
+  o.title = T("AI assistant"); o.sub = T("Scan with your phone and paste a key: Gemini, an OpenAI-compatible service or a local Ollama"); o.url = url;
+  o.check = ai_check; o.doneTitle = T("AI assistant ready"); o.doneSub = T("Ask it from X-Ray, Discover or a show's page"); o.doneHold = 1.6f;
+  o.onClose = ai_closed;
+  qrcard_show(&o); ai.cb = onClose; ai.ud = ud; ai.gen = ai_generation();
 }
 /* Settings > Playback > Torrent server: its page; the card goes once the address is saved */
 #include "core/p2p.h"

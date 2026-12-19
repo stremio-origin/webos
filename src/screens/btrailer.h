@@ -23,4 +23,6 @@ const char *btr_card_title(void); /* the title whose card is grown (growing or s
 float btr_card_any(void);
 int   btr_card_closing(void);   /* the grown card on its way back to the poster */         /* how far a card is grown, whichever (the others dim with it) */ /* in the poster (Settings): how far that title's poster has grown into its trailer's card, 0..1 */         /* 0..1: the page's dim while it plays */
 void  btr_cast_hold(double secs); /* a phone is about to play here: no background trailer for that long (one playing gives way), until the player opens or a key is pressed */
+int   btr_expand_fullscreen(void); /* expand the playing background trailer smoothly into fullscreen player */
+void  btr_draw_hud(void);          /* sleek Liquid Glass Fullscreen pill (+ auto-fullscreen countdown ring) while a background trailer plays */
 #endif

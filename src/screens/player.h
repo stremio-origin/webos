@@ -30,12 +30,11 @@ void player_draw(void);
 /* the next play's captions when it is a trailer (type "other"): set before player_play, shown with the CC button; the
    trailer's own name (the tag over the art and in the title block) is the stream's name */
 void player_trailer_subs(const TrailerSub *subs, int n);
+void player_trailer_localized(int localized);
 /* the next play's fallback URL: the same file another way, tried once when the first one fails */
 void player_fallback(const char *url);
-/* the next play's captions when it is a trailer (type "other"): IMDb's or YouTube's tracks, fetched with
-   trailer_sub_load when chosen; n = 0 for none */
-#include "core/trailer.h"
-void player_trailer_subs(const TrailerSub *subs, int n);
+/* the next play's lower-resolution trailer MP4 step-down URLs (720p, 480p), tried on load error/timeout or mid-playback stutter */
+void player_trailer_fallbacks(const char down[2][2048]);
 /* a file's chapters, the best source for the skip prompts: a reader that can list them sets the hook; it is called
    when the skips are looked up and answers once with player_chapters() (n = 0: none) */
 typedef struct { char name[96]; double s, e; } PlayerChapter;
@@ -68,6 +67,9 @@ void player_zap_end(void);     /* the switch found nothing: the old picture fade
 /* ---- the Player studio's previews (screens/pstudio.c): the player's own drawing, over the film paused under the
    studio or, with no film (the studio opened from Settings), over a still with a sample film's state ---- */
 void player_studio_enter(void);            /* over the film: it pauses, the tray and the controls step away */
+void player_apply_aud_delay(int ms);       /* audio lip-sync delay changed in Settings / the studio (live) */
+void player_apply_speed(float r);          /* default playback speed changed in Settings / the studio (live) */
+void player_apply_sleep(void);             /* sleep timer changed in Settings / the studio (live) */
 void player_studio_leave(int quiet);       /* the player as it was: the subtitle tray on Customise, playing again if it was (quiet: it is closing) */
 int  player_studio_film(void);             /* a film is under the studio */
 const char *player_studio_art(void);       /* that film's backdrop ("" none) */

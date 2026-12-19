@@ -13,14 +13,19 @@
 #include "core/video.h"
 #include "core/pace.h"
 #include "ui/gfx.h"
+#include "ui/text.h"
+#include "ui/icon.h"
+#include "core/hit.h"
+#include "core/i18n.h"
 #include "screens/livepeek.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 /* own = the decoder holds the trailer (the player takes it over the moment it opens) */
 static double castHold; /* until when a phone's play is awaited (no trailer meanwhile) */
 void btr_cast_hold(double secs) { castHold = app_now() + secs; fprintf(stderr, "[btr] held for a phone's play (%.0f s)\n", secs); }
-static struct { int own, under, live, backing, held, resumes, byKey, quiet, endFade, unloadLater; double holdAt, pauseAt; unsigned holdGen; double backAt, resumeAt, coverAt; Tween cover, zoom, melt, card; double reAt; int reN; int shownCard, swPh; double swAt; } B; /* shownCard / swPh / swAt: the place it shows in, and a move between the two under way */ /* reAt / reN: the poster's crop sent again a few times after it opens (a TV can drop one) */ /* held: we paused it ourselves */
+static struct { int own, under, live, backing, held, resumes, byKey, quiet, endFade, unloadLater; double holdAt, pauseAt, showAt; unsigned holdGen; double backAt, resumeAt, coverAt; Tween cover, zoom, melt, card, hudA; double reAt; int reN; int shownCard, swPh; double swAt; } B; /* shownCard / swPh / swAt: the place it shows in, and a move between the two under way */ /* reAt / reN: the poster's crop sent again a few times after it opens (a TV can drop one) */ /* held: we paused it ourselves */
 
 /* Settings › Trailers on Home › Where: behind the page (the backdrop gives way to it) or in the poster the focus
    rests on (it grows into a 16:9 card once the trailer plays; the page stays as it is) */
@@ -74,7 +79,82 @@ static void unload_now(void) { B.unloadLater = 0; if (B.own && !player_open()) v
 /* the decoder goes only once the picture covers the video again: let go earlier, its plane went black under the page
    for a moment (the frame held for the next title, a key pressed meanwhile) before the backdrop came back */
 static void h_unload(void *ud) { (void)ud; if (B.under && B.cover.v < 0.999f) { B.unloadLater = 1; return; } unload_now(); }
-void btr_init(void) { static BgtHooks h = { h_load, h_hide, h_unload, NULL }; bgt_init(&h); tween_set(&B.cover, 1); tween_set(&B.zoom, 1); tween_set(&B.melt, 0); }
+void btr_init(void) { static BgtHooks h = { h_load, h_hide, h_unload, NULL }; bgt_init(&h); tween_set(&B.cover, 1); tween_set(&B.zoom, 1); tween_set(&B.melt, 0); tween_set(&B.hudA, 0); }
+static float btr_delay_sec(void) { float d = (float)atoi(store_get("bgTrailerDelay", "5")); if (d < 2.0f) d = 2.0f; if (d > 15.0f) d = 15.0f; return d; }
+static int btr_autofull_sec(void) { const char *v = store_get("bgTrailerAutoFull", "off"); if (!strcmp(v, "off") || !strcmp(v, "0")) return 0; int s = atoi(v); return (s >= 5 && s <= 60) ? s : 0; }
+int btr_expand_fullscreen(void) {
+  if (!btr_playing() || !B.own || player_open()) return 0;
+  Trailer tr; char curUrl[2048], id[SB_ID], type[16];
+  if (!bgt_active_trailer(&tr, curUrl, sizeof curUrl, id, sizeof id, type, sizeof type)) return 0;
+  float rx = 0, ry = 0, rw = SB_W, rh = SB_H, rad = 0;
+  if (card_mode() && board_trailer_rect(&rx, &ry, &rw, &rh)) rad = 26;
+  B.own = 0; B.under = 0; B.backing = 0; B.live = 0; B.byKey = 0; B.pauseAt = 0; B.coverAt = 0; B.holdGen = 0;
+  tween_set(&B.cover, 1); tween_set(&B.zoom, 1); tween_set(&B.melt, 0); tween_set(&B.card, 0); tween_set(&B.hudA, 0);
+  bgt_adopted();
+  Stream s; memset(&s, 0, sizeof s);
+  snprintf(s.url, sizeof s.url, "%s", curUrl);
+  snprintf(s.name, sizeof s.name, "%s", T(tr.name[0] ? tr.name : "Trailer"));
+  if (tr.alt[0]) player_fallback(tr.alt);
+  player_trailer_fallbacks(tr.down);
+  player_trailer_subs(tr.subs, tr.nsubs);
+  player_trailer_localized(!strcmp(tr.source, "ytloc"));
+  player_adopt_next(curUrl, rx, ry, rw, rh, rad);
+  fprintf(stderr, "[btr] expanding to fullscreen: %s (%.0f,%.0f %.0fx%.0f)\n", id, rx, ry, rw, rh);
+  app_play(&s, "other", id, id, 0);
+  return 1;
+}
+static void btr_hud_click(int a, int b) { (void)a; (void)b; btr_expand_fullscreen(); }
+void btr_draw_hud(void) {
+  float a = B.hudA.v;
+  if (a <= 0.004f || player_open() || app_overlay || homeedit_on() || topNav.active) return;
+  int af = btr_autofull_sec();
+  double elapsed = B.showAt > 0 ? app_now() - B.showAt : 0;
+  int rem = af > 0 ? (int)ceil((double)af - elapsed) : 0;
+  if (rem < 0) rem = 0;
+  float prog = af > 0 ? clampf((float)(elapsed / (double)af), 0.0f, 1.0f) : 0.0f;
+  char lbl[96];
+  if (af > 0) {
+    char nb[16]; snprintf(nb, sizeof nb, "%d", rem);
+    snprintf(lbl, sizeof lbl, "%s  \xc2\xb7  %ss", T("Fullscreen"), nb);
+  } else {
+    snprintf(lbl, sizeof lbl, "%s", T("Fullscreen"));
+  }
+  const char *hint = T("Play");
+  float lw = text_width(lbl, 24, 600, 0), hw = text_width(hint, 20, 600, 0);
+  float badgeW = hw + 22, h = 56, r = h * 0.5f;
+  float w = 18 + 30 + 12 + lw + 14 + badgeW + 18;
+  float x = app_rtl() ? 76.0f : (SB_W - 76.0f - w);
+  float y = 696.0f - (1.0f - a) * 14.0f;
+  gfx_opacity_push(a);
+  /* Self-contained Liquid Glass pill (works crisply over live video plane) */
+  gfx_rrect(x, y, w, h, r, RGBA(14, 15, 22, 188));
+  gfx_rrect_v(x, y, w, h * 0.55f, r, WHITE_A(34), WHITE_A(0));
+  gfx_rrect_v(x, y + h * 0.55f, w, h * 0.45f, r, col_alpha(ACC | 0xff000000u, 0.0f), col_alpha(ACC | 0xff000000u, 0.16f));
+  gfx_ring(x, y, w, h, r, 1.5f, col_alpha(col_mix(ACC2 | 0xff000000u, 0xffffffffu, 0.62f), 0.72f));
+  gfx_ring(x + 1.5f, y + 1.5f, w - 3, h - 3, r - 1.5f, 1.0f, WHITE_A(28));
+  /* circular icon well (+ live countdown ring when Auto Fullscreen is enabled) */
+  float cx = x + 18 + 15, cy = y + h * 0.5f, cr = 15.0f;
+  gfx_circle(cx, cy, cr, WHITE_A(28));
+  if (af > 0) {
+    int segs = 28;
+    float sweep = (1.0f - prog) * 6.2831853f;
+    for (int i = 0; i < segs; i++) {
+      float f0 = (float)i / (float)segs;
+      if (f0 * 6.2831853f > sweep) break;
+      float ang = -1.5707963f + f0 * 6.2831853f;
+      float px = cx + cosf(ang) * (cr - 1.5f), py = cy + sinf(ang) * (cr - 1.5f);
+      gfx_circle(px, py, 1.8f, col_alpha(ACC2 | 0xff000000u, 0.95f));
+    }
+  }
+  icon_draw("play", cx - 8, cy - 8, 16, WHITE_A(245));
+  text_draw(lbl, x + 18 + 30 + 12, cy - text_line_height(24) * 0.5f, 24, 600, WHITE_A(245), 0, 0, ALIGN_LEFT);
+  float bx = x + w - 18 - badgeW, by = cy - 15;
+  gfx_rrect(bx, by, badgeW, 30, 15, WHITE_A(34));
+  gfx_ring(bx, by, badgeW, 30, 15, 1.0f, WHITE_A(64));
+  text_draw(hint, bx + badgeW * 0.5f, cy - text_line_height(20) * 0.5f, 20, 600, WHITE_A(230), 0, 0, ALIGN_CENTER);
+  gfx_opacity_pop();
+  hit_add(x, y, w, h, NULL, btr_hud_click, 0, 0);
+}
 void btr_key(int arrow) { castHold = 0; /* (a key: the TV is being used, the hold is over) */ if (arrow && B.under && !B.backing) B.byKey = 1; bgt_key(); } /* only a move to another title holds the frame for the next backdrop */
 void btr_volume_apply(void) { if (B.own && B.under && !B.backing && !player_open()) video_set_volume(atoi(store_get("bgTrailerVol", "70")), 150); } /* (the studio's Volume: heard at once) */
 int btr_playing(void) { return B.under && !B.backing && !B.byKey; } /* (a key just pressed counts as leaving: the same frame the focus moves) */
@@ -100,8 +180,9 @@ void btr_tick(float dt) {
   const Item *f = NULL;
   if (app_is_board(SCR) && !topNav.active && screens[SCR] && screens[SCR]->focused) f = screens[SCR]->focused();
   float stWait = 0; if (homeedit_on()) f = homeedit_trailer_item(&stWait); /* the Appearance studio: only its Trailers card's preview, on Home's focused title */
+  float delay = btr_delay_sec();
   BgtView v = { app_trailer_idle(), app_is_board(SCR), f, topNav.active || app_overlay != NULL || /* (a sheet or the long-press menu: it gives way, softly, and none starts under it) */ player_open() || !app_splash_done || saver_on() || lpk_busy() || castHold > 0 || !app_focused(), /* (#69: the TV's focus elsewhere, an overlay or another app: none plays under it) */ /* (a phone's play on its way: none starts, one playing gives way) */ /* (a channel previews in its own box) */
-                board_spot_up(), pace_period() > 21.5, card_mode() ? 1.5f : 0 };
+                board_spot_up(), pace_period() > 21.5, card_mode() ? fmaxf(1.0f, delay * 0.4f) : delay };
   if (homeedit_on()) { if (!f) v.blocked = 1; else { v.wait = stWait; bgt_now(); } } /* (the studio's preview: decided every frame, started without the usual rest) */
   if (card_mode()) { float x, y, w, h; if (!board_trailer_rect(&x, &y, &w, &h)) v.blocked = 1; } /* (in the poster: only a poster can grow; a wide or round card, the grid: none) */
   bgt_tick(&v);
@@ -116,7 +197,7 @@ void btr_tick(float dt) {
     if (!B.live && video_live() && vs == VID_PLAYING) { if (!steadyAt) { steadyAt = now; place(); } } else if (!B.live) steadyAt = 0;
     int stu = homeedit_on(); /* (the studio's preview: shown sooner, opened quicker; a choice is being looked at, not a title read) */
     if (!B.live && steadyAt && now - steadyAt > (card_mode() ? (stu ? 0.6 : 1.0) : stu ? 0.25 : 0.5)) { B.live = 1; steadyAt = 0; place(); /* (in the poster: the crop taken by now, the TV ignores one sent too soon; the card opens on a filled picture) */
-      if (bgt_state() == BGT_LOAD) { bgt_playing(); B.under = 1; B.backing = 0; fprintf(stderr, "[btr] showing %dx%d\n", video_width(), video_height());
+      if (bgt_state() == BGT_LOAD) { bgt_playing(); B.under = 1; B.backing = 0; B.showAt = now; fprintf(stderr, "[btr] showing %dx%d\n", video_width(), video_height());
         B.endFade = 0; B.pauseAt = 0; video_set_volume(atoi(store_get("bgTrailerVol", "70")), 1800); /* the sound comes up softly to the chosen level */
         B.shownCard = card_mode(); B.swPh = 0;
         if (card_mode()) { tween_to(&B.card, 1, 0.5f, EASE_CSS_EASE); B.reAt = now; B.reN = 0; } /* in the poster: the card grows now that the picture is there (never before its first frames) */
@@ -146,6 +227,10 @@ void btr_tick(float dt) {
   if (B.holdGen && B.coverAt && (topNav.active || !app_is_board(SCR))) B.coverAt = app_now(); /* up into the tabs (or off the page): no next title is coming, its own backdrop comes back now */
   if (B.holdGen && B.coverAt && app_bg_gen() == B.holdGen && !app_bg_pending() && app_now() - B.holdAt > 0.6 && app_idle() > 0.6) B.coverAt = app_now(); /* no other title's picture on its way (a move along the edge): its own comes back; else it waits for that one (5 s at most), never showing its own between */
   if (B.coverAt && app_now() >= B.coverAt) { B.coverAt = 0; if (B.backing) tween_to(&B.cover, 1, 0.45f, EASE_CSS_EASEOUT); B.backAt = app_now() + 0.46; }
+  { int hudWant = btr_playing() && !player_open() && !app_overlay && !topNav.active && !homeedit_on() && !B.endFade;
+    tween_to(&B.hudA, hudWant ? 1.0f : 0.0f, hudWant ? 0.35f : 0.2f, EASE_CSS_EASE); tween_tick(&B.hudA, dt);
+    int af = btr_autofull_sec();
+    if (hudWant && af > 0 && B.showAt > 0 && app_now() - B.showAt >= (double)af) { btr_expand_fullscreen(); return; } }
   tween_tick(&B.cover, dt); tween_tick(&B.zoom, dt); tween_tick(&B.melt, dt); tween_tick(&B.card, dt);
   if (B.unloadLater && (!B.under || B.cover.v >= 0.999f)) unload_now(); /* covered now */
 }
