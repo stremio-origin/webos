@@ -17,6 +17,10 @@ void plat_window_size(int *w, int *h, Uint32 *flags);
 int plat_map_key(const SDL_KeyboardEvent *e);
 /* 1 when the platform types text for us (a keyboard on the Mac); 0 = the app shows its own keyboard */
 int plat_text_input(void);
+/* opens the system's own keyboard (SDL_StartTextInput). webOS: the SDL of webOS 6 and older asks the compositor for its
+   seat and keyboard factory with one wl_display_dispatch, not a roundtrip: an event already on its way is read instead,
+   and it goes on with pointers it never got (a crash in wl_proxy_marshal). The queue is emptied by a roundtrip first */
+void plat_text_input_start(void);
 /* the device's name for logs ("LG webOS 4.4.2 OLED55C9") */
 const char *plat_device_name(void);
 const char *plat_log_header(void);   /* a line for shared logs about this device (no names): "" where there is nothing (core/applog.c has the default) */
@@ -28,6 +32,13 @@ void plat_thread_background(int nice);  /* the calling thread yields to the draw
 int plat_lifecycle(const SDL_Event *e);
 /* the TV's own UI language ("fr-FR"), asked once; NULL when the platform does not say */
 const char *plat_ui_locale(void);
+/* the offset the TV's clock puts on UTC, in minutes east of it, as the TV's own settings service gives it;
+   PLAT_TZ_UNKNOWN when the platform does not say. core/app.c's app_localtime() takes it over the C library's own
+   reading of the image's zone file: the TV keeps a second file (/var/luna/preferences/localtime), written with the
+   city picked in Settings, and a firmware that refreshes only that one leaves the image's a DST hour out for a zone
+   whose rules changed (#169) */
+#define PLAT_TZ_UNKNOWN 0x7fffffff
+int plat_tz_offset_min(void);
 /* a one-reply call to a system service, waited for at most timeoutMs; the reply's payload (malloc'd) or NULL.
    webOS: luna ("luna://com.webos.settingsservice/getSystemSettings"); elsewhere always NULL */
 char *plat_luna_call(const char *uri, const char *payload, int timeoutMs);
