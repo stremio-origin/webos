@@ -44,12 +44,15 @@ static const char *const PERSON[] = { "seekStep", "bingeWatch", "enableNextVideo
   "aspectMode", "bgTrailer", "bgTrailerVol", "trailerPlace", "subsLang", "subsMode", "subtitleSize", "subsFont", "subsFontAr", "subsColor", "subsOutlineColor", "subsBgStyle",
   "subsBright", "subsPosPct", "subsPosition", "subsAssStyle", "defaultAudioTrack", "enableDefaultAudioTrack", "uiSound", "accent", "clockFormat", "spoilers",
   "ssDelay", "uiLang", "libSort", "homeLayout", "homeScale", "homeStyle", "traktScrobble", "traktMarks", "traktCw", "traktRows",
-  "lib", "streams", "notifs", "cwHide", "upHide", "twHide", "twPbDrop", "livePins", "liveRecent", "showPrefs", "wlDay", "prevReadySeen",
+  "lib", "pKey", "streams", "notifs", "cwHide", "upHide", "twHide", "twPbDrop", "livePins", "liveRecent", "showPrefs", "wlDay", "prevReadySeen",
   "tasteMarks", "tasteStarts", "tasteQuiet", "tasteLast", "tasteRest", "tasteFall", "tasteCalls", "tasteListed", "tasteMoods", "tasteOffered", NULL }; /* (Taste: core/taste.h) */
 const char *store_person_key_at(int i) { return i >= 0 && i < (int)(sizeof PERSON / sizeof *PERSON) ? PERSON[i] : NULL; }
 int store_is_person_key(const char *k) { if (!k) return 0; if (!strncmp(k, "aspect_", 7) || !strncmp(k, "adOn_", 5)) return 1; /* (a film's picture size; an addon on or off: a person's, each key its own) */ for (int i = 0; PERSON[i]; i++) if (!strcmp(PERSON[i], k)) return 1; return 0; }
 int store_is_person_pref(const char *k) { if (!store_is_person_key(k) || !strncmp(k, "aspect_", 7) || !strncmp(k, "adOn_", 5)) return 0; for (int i = 0; PERSON[i]; i++) { if (!strcmp(PERSON[i], "lib")) return 0; if (!strcmp(PERSON[i], k)) return 1; } return 0; }
-static Tree *tree_of(const char *k) { return P.j && store_is_person_key(k) ? &P : &R; }
+/* pKey: the person's own Stremio session, when they are one of the account's Stremio profiles (core/stprof.h; "" once it
+   has ended). Their addons are theirs too then, in their own file; everyone else reads the account's */
+static cJSON *tfind(Tree *t, const char *k);
+static Tree *tree_of(const char *k) { return P.j && (store_is_person_key(k) || (k && !strcmp(k, "addons") && tfind(&P, "pKey"))) ? &P : &R; }
 cJSON *store_tree(int root) { return root || !P.j ? R.j : P.j; }
 /* settings are read while drawing (every frame, in places): a hash index over a tree, rebuilt after any change of
    its keys (the root is a list walked with strcmp, and the library and progress entries make it long) */

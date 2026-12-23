@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "Kopioidaanko lisäosat profiilista {n}?",
+ "Yes, the same addons": "Kyllä, samat lisäosat",
+ "No, start without them": "Ei, aloita ilman niitä",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "Profiilisi ovat nyt Stremion omia: samat jokaisessa Stremio-sovelluksessa",
+ "This profile is paused by your Stremio plan": "Tämä profiili on keskeytetty Stremio-tilauksesi vuoksi",
+ "Couldn’t reach Stremio. Try again in a moment": "Stremioon ei saatu yhteyttä. Yritä hetken päästä uudelleen",
+ "Stremio didn’t accept this change": "Stremio ei hyväksynyt muutosta",
+ "This deletes it in every Stremio app": "Se poistetaan kaikista Stremio-sovelluksista"
+}

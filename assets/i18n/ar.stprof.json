@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "نسخ إضافات {n}؟",
+ "Yes, the same addons": "نعم، الإضافات نفسها",
+ "No, start without them": "لا، البدء بدونها",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "ملفاتك الشخصية أصبحت الآن ملفات Stremio نفسها: هي ذاتها في كل تطبيقات Stremio",
+ "This profile is paused by your Stremio plan": "هذا الملف الشخصي موقوف مؤقتًا بحسب خطة Stremio لديك",
+ "Couldn’t reach Stremio. Try again in a moment": "تعذّر الوصول إلى Stremio. حاول مجددًا بعد لحظات",
+ "Stremio didn’t accept this change": "لم يقبل Stremio هذا التغيير",
+ "This deletes it in every Stremio app": "سيُحذف من كل تطبيقات Stremio"
+}

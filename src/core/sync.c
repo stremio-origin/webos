@@ -3,6 +3,9 @@
 #include "core/sync.h"
 #include "core/traktwatch.h"
 #include "core/traktrows.h"
+#include "core/profiles.h"
+#include "core/stprof.h"
+#include "core/store.h"
 #include "core/app.h"
 #include "core/i18n.h"
 #include "screens/board.h"
@@ -33,10 +36,12 @@ void sb_sync_soon(int force) {
   if (!force && sb_lib_sync_age() < 60000) return;
   sb_pull_library(on_lib, NULL);
 }
+/* a Stremio profile came in, or has its session again: its library and addons as they are now in the other Stremio apps */
+static void on_person(void) { if (store_person_on() && profiles_is_st(profiles_active())) { sb_pull_library(on_lib, NULL); sb_sync_addons(on_addons, NULL); } }
 static void on_trakt_watchlist(void) { extern void board_reask_url_prefix(const char *pfx); traktrows_forget_watchlist(); board_reask_url_prefix("trakt:w/"); } /* (Trakt's watchlist changed elsewhere: its two rows asked again where they are) */
 void sync_init(void) {
   tw_watchlist_hook = on_trakt_watchlist; tw_rows_hook = traktrows_on;
-  bootAt = idleAt = app_now();
+  bootAt = idleAt = app_now(); profiles_on_switch(on_person); stprof_on_session(on_person);
   if (!sb_signed_in()) libBoot = addonBoot = 1; /* signing in fetches both itself */
   SDL_AddEventWatch(on_event, NULL);
 }
@@ -46,7 +51,7 @@ void sync_tick(void) {
   notify_tick(on_notify);
   if (!libBoot && now - bootAt >= 0.7) { libBoot = 1; sb_pull_library(on_lib, NULL); }
   if (!addonBoot && now - bootAt >= 0.9) { addonBoot = 1; sb_sync_addons(on_addons, NULL); }
-  if (resumed) { resumed = 0; tw_check_soon(); /* (Trakt: what changed while away, now) */ if (sb_signed_in()) { sb_sync_soon(1); if (addonBoot) sb_sync_addons(on_addons, NULL); } /* (the addons too: one set up again on another device meanwhile) */ extern void app_trailer_wait(void); app_trailer_wait(); } /* back from another app, or relaunched (a phone's relaunch: its play comes before any trailer) */
+  if (resumed) { resumed = 0; tw_check_soon(); /* (Trakt: what changed while away, now) */ if (sb_signed_in()) { stprof_refresh_soon(); /* (profiles made, renamed or locked in another Stremio app meanwhile) */ sb_sync_soon(1); if (addonBoot) sb_sync_addons(on_addons, NULL); } /* (the addons too: one set up again on another device meanwhile) */ extern void app_trailer_wait(void); app_trailer_wait(); } /* back from another app, or relaunched (a phone's relaunch: its play comes before any trailer) */
   if (now - idleAt >= 240) { idleAt = now; if (!away && app_idle() > 20 && sb_signed_in()) sb_sync_soon(0); }
   if (rebuildWanted && (app_idle() >= 0.7 || now - rebuildSince >= 5)) {
     rebuildWanted = 0;

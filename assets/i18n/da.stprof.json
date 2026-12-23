@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "Kopiér tilføjelser fra {n}?",
+ "Yes, the same addons": "Ja, de samme tilføjelser",
+ "No, start without them": "Nej, start uden dem",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "Dine profiler er nu Stremios egne: de samme i alle Stremio-apps",
+ "This profile is paused by your Stremio plan": "Denne profil er sat på pause af dit Stremio-abonnement",
+ "Couldn’t reach Stremio. Try again in a moment": "Kunne ikke nå Stremio. Prøv igen om lidt",
+ "Stremio didn’t accept this change": "Stremio accepterede ikke ændringen",
+ "This deletes it in every Stremio app": "Den slettes i alle Stremio-apps"
+}

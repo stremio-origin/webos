@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "Kopirati dodatke sa profila {n}?",
+ "Yes, the same addons": "Da, isti dodaci",
+ "No, start without them": "Ne, počni bez njih",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "Vaši profili su sada Stremijevi: isti u svakoj aplikaciji Stremio",
+ "This profile is paused by your Stremio plan": "Ovaj profil je pauziran zbog vašeg Stremio paketa",
+ "Couldn’t reach Stremio. Try again in a moment": "Stremio nije dostupan. Pokušajte ponovo za koji trenutak",
+ "Stremio didn’t accept this change": "Stremio nije prihvatio ovu promenu",
+ "This deletes it in every Stremio app": "Biće obrisan u svim aplikacijama Stremio"
+}

@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "Sao chép addon của {n}?",
+ "Yes, the same addons": "Có, dùng cùng addon",
+ "No, start without them": "Không, bắt đầu không có chúng",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "Hồ sơ của bạn giờ là hồ sơ của chính Stremio: giống nhau trong mọi ứng dụng Stremio",
+ "This profile is paused by your Stremio plan": "Hồ sơ này bị tạm dừng theo gói Stremio của bạn",
+ "Couldn’t reach Stremio. Try again in a moment": "Không thể kết nối tới Stremio. Hãy thử lại sau giây lát",
+ "Stremio didn’t accept this change": "Stremio không chấp nhận thay đổi này",
+ "This deletes it in every Stremio app": "Hồ sơ sẽ bị xóa trong mọi ứng dụng Stremio"
+}

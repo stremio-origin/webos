@@ -4,6 +4,9 @@
    turns it off). */
 #ifndef SB_WHOS_H
 #define SB_WHOS_H
+#include "core/profiles.h"
+#include "ui/face.h"
+void whos_face(const Profile *p, float cx, float cy, float d, const FaceLife *l, float a); /* a profile's face as every page draws it: its Stremio picture, else the drawn one */
 void whos_init(void);                 /* once, after the store: what a switch starts again */
 void whos_tick(void);                 /* each frame: the page at a cold start (when the account has profiles and asks) */
 int  whos_start_done(void);          /* the start's own Who's watching settled (shown, or nothing to ask) */

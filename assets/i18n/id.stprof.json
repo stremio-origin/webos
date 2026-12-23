@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "Salin addon milik {n}?",
+ "Yes, the same addons": "Ya, addon yang sama",
+ "No, start without them": "Tidak, mulai tanpa addon itu",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "Profil kamu kini profil Stremio sendiri: sama di semua aplikasi Stremio",
+ "This profile is paused by your Stremio plan": "Profil ini dijeda oleh paket Stremio kamu",
+ "Couldn’t reach Stremio. Try again in a moment": "Tidak dapat menghubungi Stremio. Coba lagi sebentar lagi",
+ "Stremio didn’t accept this change": "Stremio tidak menerima perubahan ini",
+ "This deletes it in every Stremio app": "Profil ini akan dihapus di semua aplikasi Stremio"
+}

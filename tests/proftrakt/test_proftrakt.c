@@ -32,6 +32,8 @@ static char dir[600], curAcct[40] = "acctAAAA1111";
 const char *sb_auth_key(void) { return store_get("authKey", NULL); }
 int sb_signed_in(void) { return curAcct[0] && sb_auth_key() != NULL; }
 const char *sb_user_id(void) { return curAcct; }
+int sb_session_check(const cJSON *j) { (void)j; return 0; }
+void sb_push_newer(const char *key, const cJSON *lib) { (void)key; (void)lib; }
 int sb_hidden_id(const char *id) { return id && profcarry_ours(id); }
 
 /* the network: every request kept, answered by the test */
@@ -110,7 +112,7 @@ static void test_accounts(void) {
 /* ---- limits, names, locks ---- */
 static void test_limits(void) {
   fresh(); sign_in("acctAAAA1111"); char id[12]; int made = 0; for (int i = 0; i < 6; i++) { char nm[16]; snprintf(nm, sizeof nm, "P%d", i); made += profiles_add(nm, (unsigned)i, i, id, sizeof id); }
-  CHECK(made == PROF_MAX - 1 && profiles_count() == PROF_MAX, "five at most, main included");
+  CHECK(made == PROF_LOCAL - 1 && profiles_count() == PROF_LOCAL, "five at most, main included");
   fresh(); sign_in("acctAAAA1111");
   CHECK(!profiles_add("", 1, 1, id, sizeof id), "an empty name refused");
   CHECK(!profiles_add("   ", 1, 1, id, sizeof id), "a name of spaces refused");

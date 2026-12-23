@@ -19,6 +19,7 @@ cJSON *carry_unwrap(const cJSON *item, char *name, size_t cap);
 /* the library sync's meta: one of ours and when it changed there (collected; fetched after the sync) */
 void   profcarry_seen(const char *id, double mtimeMs);
 void   profcarry_fetch(void);                    /* the newer ones asked for, then merged (core/profsync.c) */
+int    profcarry_settled(void);                  /* the account's entries were read and merged since the start (or the carrier is off) */
 void   profcarry_tick(void);                     /* each frame: the list and the preferences pushed 3 s after a change */
 void   profcarry_lib_changed(const cJSON *item); /* an extra profile's library item changed: sent when main's would be (once a minute, pause, close, end) */
 #endif

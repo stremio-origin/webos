@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "Skopírovať doplnky z profilu {n}?",
+ "Yes, the same addons": "Áno, rovnaké doplnky",
+ "No, start without them": "Nie, začať bez nich",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "Vaše profily sú teraz priamo profily Stremia: rovnaké v každej aplikácii Stremio",
+ "This profile is paused by your Stremio plan": "Tento profil je pozastavený pre váš plán Stremio",
+ "Couldn’t reach Stremio. Try again in a moment": "Stremio nie je dostupné. Skúste to o chvíľu",
+ "Stremio didn’t accept this change": "Stremio túto zmenu neprijalo",
+ "This deletes it in every Stremio app": "Odstráni sa vo všetkých aplikáciách Stremio"
+}

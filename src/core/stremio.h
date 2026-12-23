@@ -30,7 +30,7 @@ typedef struct { char title[96], type[16], url[SB_ADDON_REQ + 256], key[48], pat
 int  sb_init(void);
 /* ---- account ---- */
 int  sb_signed_in(void);
-const char *sb_auth_key(void);
+const char *sb_auth_key(void);   /* the account's session, whoever is in use */
 const char *sb_user_email(void);
 const char *sb_user_id(void);
 typedef void (*SbCb)(int ok, const char *err, void *ud);
@@ -44,7 +44,8 @@ void sb_profiles_init(void);   /* once, before the account is entered: what a sw
 int  sb_hidden_id(const char *id);   /* the app's own entries in the account (sealed, or plain from before): never a title in any list */
 void sb_sync_addons(void (*cb)(int changed, void *ud), void *ud); /* changed: 1 the list changed, 0 the same, -1 the account didn't answer, -2 signed out */
 void sb_addon_sync_counts(int *added, int *removed); /* the last sync's addons in and out */
-void sb_pull_library(void (*cb)(int changed, void *ud), void *ud);
+void sb_pull_library(void (*cb)(int changed, void *ud), void *ud); /* the person in use's; the account's own too while they have one of theirs */
+void sb_push_newer(const char *key, const cJSON *lib); /* a library's titles sent to that session's, those it lacks or has older (a profile moved to Stremio, core/stprof.c) */
 void sb_sync_soon(int force);          /* pull if the last one was a while ago (core/sync.c: boards rebuild when it changed) */
 unsigned sb_lib_sync_age(void);        /* ms since the last library pull began (huge when none yet) */
 cJSON *sb_addons(void);                /* the installed addon list (array), including those off on this TV */

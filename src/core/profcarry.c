@@ -122,7 +122,7 @@ static void take(const char *name, const cJSON *p) {
   size_t lp = strlen(nm_pref()), ll = strlen(nm_lib());
   if (!strcmp(name, nm_list())) took += profiles_merge(cJSON_GetObjectItemCaseSensitive(p, "list"));
   else if (!strncmp(name, nm_pref(), lp)) took += profsync_merge_bundle(name + lp, p, NULL);
-  else if (!strncmp(name, nm_lib(), ll)) { char pid[16]; const char *c = strchr(name + ll, ':'); if (!c || c - (name + ll) >= (int)sizeof pid) return; snprintf(pid, sizeof pid, "%.*s", (int)(c - (name + ll)), name + ll);
+  else if (!strncmp(name, nm_lib(), ll)) { char pid[PROF_ID]; const char *c = strchr(name + ll, ':'); if (!c || c - (name + ll) >= (int)sizeof pid) return; snprintf(pid, sizeof pid, "%.*s", (int)(c - (name + ll)), name + ll);
     cJSON *a = cJSON_CreateArray(); cJSON_AddItemToArray(a, cJSON_Duplicate(p, 1)); took += profsync_plib_take(pid, a); cJSON_Delete(a); } }
 static void on_get(int st, const unsigned char *b, size_t n, void *ud) { (void)n; (void)ud; cJSON *j = st == 200 ? net_json(b) : NULL; const cJSON *r = cJSON_GetObjectItemCaseSensitive(j, "result"), *it; took = 0;
   cJSON *sealed = cJSON_CreateArray();
@@ -140,9 +140,11 @@ void profcarry_fetch(void) {
   cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "authKey", sb_auth_key()); cJSON_AddStringToObject(o, "collection", "libraryItem"); cJSON_AddItemToObject(o, "ids", ids); cJSON_AddBoolToObject(o, "all", 0);
   char *body = cJSON_PrintUnformatted(o); cJSON_Delete(o); net_post_json(STREMIO_API "/api/datastoreGet", body, on_get, NULL); free(body); }
 
+int profcarry_settled(void) { if (!profcarry_on()) return 1; pthread_mutex_lock(&qmu); int ok = gotOnce && !readsPending && !res; pthread_mutex_unlock(&qmu); return ok; }
+
 /* ---- writing ---- */
 static unsigned fnv(const char *s) { unsigned h = 2166136261u; for (; s && *s; s++) h = (h ^ (unsigned char)*s) * 16777619u; return h; }
-typedef struct { char id[16]; unsigned h; } Sent;
+typedef struct { char id[PROF_ID]; unsigned h; } Sent;
 static Sent sent[24]; static int nsent; static unsigned listSent; static Uint32 changedAt; static unsigned seenKey; static int pending = 1;
 /* what was last written, kept in the device's own store (root, not a person's) with the account it was for: a start
    with nothing changed writes nothing (else every start rewrote every entry, freshly sealed, and every device fetched

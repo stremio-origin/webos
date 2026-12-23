@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "{n} profilinin eklentileri kopyalansın mı?",
+ "Yes, the same addons": "Evet, aynı eklentiler",
+ "No, start without them": "Hayır, onlarsız başla",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "Profilleriniz artık Stremio’nun kendi profilleri: her Stremio uygulamasında aynı",
+ "This profile is paused by your Stremio plan": "Bu profil Stremio planınız nedeniyle duraklatıldı",
+ "Couldn’t reach Stremio. Try again in a moment": "Stremio’ya ulaşılamadı. Birazdan yeniden deneyin",
+ "Stremio didn’t accept this change": "Stremio bu değişikliği kabul etmedi",
+ "This deletes it in every Stremio app": "Tüm Stremio uygulamalarından silinir"
+}

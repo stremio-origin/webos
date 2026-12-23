@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "¿Copiar los complementos de {n}?",
+ "Yes, the same addons": "Sí, los mismos complementos",
+ "No, start without them": "No, empezar sin ellos",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "Tus perfiles ahora son los de Stremio: los mismos en todas las apps de Stremio",
+ "This profile is paused by your Stremio plan": "Este perfil está en pausa por tu plan de Stremio",
+ "Couldn’t reach Stremio. Try again in a moment": "No se pudo conectar con Stremio. Inténtalo de nuevo en un momento",
+ "Stremio didn’t accept this change": "Stremio no aceptó este cambio",
+ "This deletes it in every Stremio app": "Se eliminará en todas las apps de Stremio"
+}

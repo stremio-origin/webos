@@ -92,7 +92,7 @@ static int starts_load(TcStart *out, int max) {
 /* the facts of a title the graph knows (kind, length, genres): the pool's, kept by the main thread */
 typedef struct { char imdb[16], ty; int code; char name[160], poster[64], back[64]; char *ov; float vote, score; int votes, year, runtime, ng; unsigned short gen[6]; char lang[4]; int src; unsigned md; } Pick; /* src: 0 For you, 1-2 Because, 3 gems, 4 new; md: its moods (1 << TMD_*) */
 static int chosenMood = -1, moodFromMore = -1, timeMoment = TM_UNWIND; /* (the pill taken, TMD_*, -1 For you: kept for the visit, a profile's switch clears it; a mood taken from More stays in the line; the time's moment, unseen) */
-static Pick *pool; static int npool; static int poolCold, poolBaseline, poolQuick; static double poolAt; static char poolFor[16]; /* (poolQuick: a first pool made at once, the full build still to come) */
+static Pick *pool; static int npool; static int poolCold, poolBaseline, poolQuick; static double poolAt; static char poolFor[PROF_ID]; /* (poolQuick: a first pool made at once, the full build still to come) */
 static const Pick *pool_find(const char *imdb) { for (int i = 0; i < npool; i++) if (!strcmp(pool[i].imdb, imdb)) return &pool[i]; return NULL; }
 void taste_started(const char *type, const char *id, const char *vid, int runtimeMin) {
   if (!id || !*id) return; lastAct = app_now(); char sid[24]; show_of(id, sid, sizeof sid); double now = wall(); TcCtx c; ctx_now(&c, now);
@@ -129,7 +129,7 @@ int taste_end_offer(const char *type, const char *id, int lastOfSeason) {
 static int tier(void) { int mb = plat_mem_total_mb(); return mb <= 0 || mb <= 1600 ? 0 : mb <= 3200 ? 1 : 2; }
 
 /* ---- the build: a snapshot of this profile on the main thread, the work on a worker ---- */
-typedef struct { TgInput in; TasteSeed *seeds, *quiet; char (*excl)[16]; char pid[16]; int baseline, quick; unsigned libv; TgOut out; Pick *picks; int npicks; TasteStats st; int ok; char xid[60][16]; int xcode[60], nx, xwait; double xAt; } Job;
+typedef struct { TgInput in; TasteSeed *seeds, *quiet; char (*excl)[16]; char pid[PROF_ID]; int baseline, quick; unsigned libv; TgOut out; Pick *picks; int npicks; TasteStats st; int ok; char xid[60][16]; int xcode[60], nx, xwait; double xAt; } Job;
 static Job *job; static pthread_t th; static volatile int jobDone, stopNow, running;
 static double buildAfter; static int buildDay;
 static float lib_signal(const cJSON *l, double *t) {

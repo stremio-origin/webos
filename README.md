@@ -18,7 +18,7 @@
 - Seek previews: a picture of the film on the seek bar, for debrid and direct links
 - Trakt: link with a code, scrobbling, rows on Home, watched marks and Continue Watching from Trakt
 - Home, Discover, Library and Search, with the addons from your Stremio account
-- Profiles: up to five people per account, with faces and an optional lock. They follow your Stremio account, and addons can be on or off per profile
+- Profiles: your Stremio account's own, the same as in every Stremio app, each with their library, addons and optional PIN (as many as your Stremio plan allows). Make, rename, lock and delete them from the TV; a new one can start with the main profile's addons. Profiles made with an earlier version move to Stremio by themselves, and stay as they are where the plan has no room
 - Home Studio: three Home layouts (Classic, Cinema, Unfold), Arrange rows, trailers in the poster, and Play from Home
 - Player Studio: try the player's settings on a playing sample
 - Taste: Love, Like or Not for me, and a For you shelf with mood pills on Discover

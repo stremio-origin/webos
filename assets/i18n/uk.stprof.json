@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "Скопіювати доповнення профілю {n}?",
+ "Yes, the same addons": "Так, ті самі доповнення",
+ "No, start without them": "Ні, почати без них",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "Ваші профілі тепер — профілі самого Stremio: однакові в кожному застосунку Stremio",
+ "This profile is paused by your Stremio plan": "Цей профіль призупинено через ваш тариф Stremio",
+ "Couldn’t reach Stremio. Try again in a moment": "Не вдалося зв’язатися зі Stremio. Спробуйте ще раз за мить",
+ "Stremio didn’t accept this change": "Stremio не прийняв цю зміну",
+ "This deletes it in every Stremio app": "Його буде видалено в усіх застосунках Stremio"
+}

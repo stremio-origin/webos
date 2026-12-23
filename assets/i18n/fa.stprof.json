@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "افزونه‌های {n} کپی شوند؟",
+ "Yes, the same addons": "بله، همان افزونه‌ها",
+ "No, start without them": "نه، بدون آن‌ها شروع شود",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "نمایه‌های شما اکنون نمایه‌های خود Stremio هستند: در همهٔ برنامه‌های Stremio یکسان",
+ "This profile is paused by your Stremio plan": "این نمایه به‌دلیل طرح Stremio شما متوقف شده است",
+ "Couldn’t reach Stremio. Try again in a moment": "دسترسی به Stremio ممکن نشد. کمی بعد دوباره امتحان کنید",
+ "Stremio didn’t accept this change": "Stremio این تغییر را نپذیرفت",
+ "This deletes it in every Stremio app": "از همهٔ برنامه‌های Stremio حذف می‌شود"
+}

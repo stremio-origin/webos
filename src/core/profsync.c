@@ -114,13 +114,13 @@ int profsync_take(const cJSON *msg, int *reply) {
   int ch = profiles_merge(list);
   const cJSON *pr = cJSON_GetObjectItemCaseSensitive(msg, "prefs");
   for (int i = 0; i < profiles_count(); i++) { const Profile *p = profiles_at(i); const cJSON *b = cJSON_GetObjectItemCaseSensitive(pr, p->id);
-    if (b) ch += profsync_merge_bundle(p->id, b, &mine); else { cJSON *mb = profsync_bundle(p->id); if (mb && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(mb, "k"))) mine = 1; cJSON_Delete(mb); } }
+    if (b) ch += profsync_merge_bundle(p->id, b, &mine); else if (!p->st || !strcmp(p->id, PROF_MAIN)) { /* (a Stremio profile missing there: a phone's older app does not know it, and telling it again would go on for ever) */ cJSON *mb = profsync_bundle(p->id); if (mb && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(mb, "k"))) mine = 1; cJSON_Delete(mb); } }
   /* a deleted profile's revisions go with it */
   cJSON *all = profiles_list_json(); cJSON_ArrayForEach(l, all) if (cJSON_GetObjectItemCaseSensitive(l, "del")) rev_drop(ps(l, "id", "")); cJSON_Delete(all);
   if (reply) *reply = mine; if (ch) fprintf(stderr, "[profsync] taken: %d changed%s\n", ch, mine ? ", ours told back" : ""); return ch; }
 
 /* ---- an extra profile's library ---- */
-int profsync_lib_ok(const char *id) { const Profile *p = id ? profiles_get(id) : NULL; return p && !p->del && strcmp(id, PROF_MAIN) != 0; }
+int profsync_lib_ok(const char *id) { const Profile *p = id ? profiles_get(id) : NULL; return p && !p->del && !p->st && strcmp(id, PROF_MAIN) != 0; } /* (a Stremio profile's library: its own account's, core/stremio.c) */
 static int hidden(const char *id) { extern int profcarry_ours(const char *id); return !id || profcarry_ours(id); } /* (the app's own entries, sealed or from before) */
 cJSON *profsync_plib_meta(const char *id) {
   if (!profsync_lib_ok(id)) return NULL; Src s; if (!src_open(&s, id)) return NULL;

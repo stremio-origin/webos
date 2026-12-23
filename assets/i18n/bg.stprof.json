@@ -1,0 +1,10 @@
+{
+ "Copy {n}’s addons?": "Да се копират ли добавките на {n}?",
+ "Yes, the same addons": "Да, същите добавки",
+ "No, start without them": "Не, започни без тях",
+ "Your profiles are now Stremio’s own: the same in every Stremio app": "Профилите ви вече са тези на Stremio: едни и същи във всяко приложение на Stremio",
+ "This profile is paused by your Stremio plan": "Този профил е на пауза заради плана ви в Stremio",
+ "Couldn’t reach Stremio. Try again in a moment": "Няма връзка със Stremio. Опитайте отново след малко",
+ "Stremio didn’t accept this change": "Stremio не прие тази промяна",
+ "This deletes it in every Stremio app": "Ще бъде изтрит във всички приложения на Stremio"
+}

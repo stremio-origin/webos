@@ -71,13 +71,15 @@ static void copy_play(PlayCopy *c, const CastPlay *p) { memset(c, 0, sizeof *c);
   c->p.url = dup_s(c, p->url); c->p.title = dup_s(c, p->title); c->p.type = dup_s(c, p->type); c->p.id = dup_s(c, p->id); c->p.vid = dup_s(c, p->vid); c->p.poster = dup_s(c, p->poster); c->p.background = dup_s(c, p->background); c->p.logo = dup_s(c, p->logo); c->p.profile = dup_s(c, p->profile); c->p.pv = dup_s(c, p->pv);
   for (int i = 0; i < p->nsubs && i < 16; i++) { c->subs[i].url = dup_s(c, p->subs[i].url); c->subs[i].lang = dup_s(c, p->subs[i].lang); } c->p.subs = c->subs; c->p.nsubs = p->nsubs < 16 ? p->nsubs : 16; }
 static void free_play(PlayCopy *c) { for (int i = 0; i < c->n; i++) free(c->str[i]); memset(c, 0, sizeof *c); }
-static struct { int stage, best, asked, picking, sawOpen; char who[12], back[12]; double at; PlayCopy cp; } CA; /* stage 1: switching to the caster, 2: their play on */
+static struct { int stage, best, asked, picking, sawOpen; char who[PROF_ID], back[PROF_ID]; double at; PlayCopy cp; } CA; /* stage 1: switching to the caster, 2: their play on */
 static int as_caster(const CastPlay *p, int best) {
-  const char *who = p->profile ? p->profile : ""; if (!*who || !profiles_on() || strlen(who) > 10) return 0;
+  const char *who = p->profile ? p->profile : ""; if (!*who || !profiles_on() || strlen(who) >= PROF_ID) return 0;
+  if (!profiles_get(who) && strlen(who) > 10) return 0; /* (a Stremio profile this account does not list) */
   if (!profiles_get(who)) { /* (not in the list yet: made from the message, never recorded under someone else) */
     cJSON *l = cJSON_CreateArray(), *r = cJSON_CreateObject(); cJSON_AddStringToObject(r, "id", who); cJSON_AddStringToObject(r, "name", ""); cJSON *f = cJSON_AddObjectToObject(r, "face"); cJSON_AddNumberToObject(f, "s", 1); cJSON_AddNumberToObject(f, "p", 0);
     cJSON_AddNumberToObject(r, "r", 0); cJSON_AddStringToObject(r, "by", ""); cJSON_AddItemToArray(l, r); profiles_merge(l); cJSON_Delete(l); }
-  const Profile *pp = profiles_get(who); if (!pp || pp->del) return 0;
+  who = profiles_resolve(who); /* (a phone's older app names it as it was before it moved to Stremio) */
+  const Profile *pp = profiles_get(who); if (!pp || pp->del || pp->paused) return 0;
   if (!strcmp(who, profiles_active()) && CA.stage == 0) return 0; /* (the TV's own: as today) */
   if (CA.stage == 0) { snprintf(CA.back, sizeof CA.back, "%s", profiles_active()); CA.picking = whos_is_open(); } /* (a session already on as a caster: the TV still goes back to its own) */
   free_play(&CA.cp); copy_play(&CA.cp, p); CA.best = best; CA.stage = 1; CA.asked = 0; CA.sawOpen = 0; CA.at = app_now(); snprintf(CA.who, sizeof CA.who, "%s", who);
