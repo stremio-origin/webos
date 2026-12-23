@@ -151,6 +151,13 @@ static void test_move(void) {
   CHECK(ncreate == n && profiles_count() == 4 && named("Leeloo"), "told by the first: nothing made, the same profiles"); { cJSON *o2 = cJSON_Duplicate(old, 1); cJSON *x; cJSON_ArrayForEach(x, o2) if (!strcmp(js_str(x, "id", ""), a)) { cJSON_DeleteItemFromObjectCaseSensitive(x, "r"); cJSON_AddNumberToObject(x, "r", 900); } profiles_merge(o2); cJSON_Delete(o2); CHECK(profiles_count() == 4, "changed on an older version after: moved it stays"); }
   cJSON_Delete(old); cJSON_Delete(list); char cmd[1300]; snprintf(cmd, sizeof cmd, "rm -rf %s", dir); store_person_attach(NULL, NULL); store_writes_wait(); if (system(cmd)) {} snprintf(dir, sizeof dir, "%s", keep); }
 
+/* main, never named on Stremio: the name it has here stays, until it gets one there */
+static void test_main_name(void) {
+  server(); device(); sign_in(1); snprintf(U[0].name, sizeof U[0].name, "Master Profile"); mk("Kid", NULL); if (!profiles_get(PROF_MAIN)) { char x[PROF_ID]; profiles_add("Tmp", 1, 1, x, sizeof x); } profiles_rename(PROF_MAIN, "Someone"); run(10);
+  CHECK(profiles_at(0)->st && !strcmp(profiles_at(0)->name, "Someone") && profiles_at(0)->noName, "Stremio's stand-in name never replaces the one it has here"); CHECK(!strcmp(U[0].name, "Master Profile"), "nothing renamed on the account by itself");
+  got = 99; stprof_update(PROF_MAIN, "Someone", NULL, on_r, NULL); run(3); CHECK(got == ST_OK && !strcmp(U[0].name, "Someone") && !profiles_at(0)->noName, "confirmed here: named there too");
+  snprintf(U[0].name, sizeof U[0].name, "Papa"); stprof_refresh(NULL, NULL); run(2); CHECK(!strcmp(profiles_at(0)->name, "Papa"), "renamed in another Stremio app: that name"); }
+
 /* one of the same name is on Stremio already: joined to it, the addons it lacks added, its own left */
 static void test_match(void) {
   server(); device(); mk("sam", NULL); cJSON_AddItemToArray(U[1].addons, addon("com.own", "https://own/a")); sign_in(1); char a[PROF_ID]; profiles_add("Sam", 9, 4, a, sizeof a); use(a); store_set("adOn_com.subs", "false"); watch("tt1", "2026-12-01T00:00:00.000Z"); use(PROF_MAIN); run(60);
@@ -190,6 +197,6 @@ static void test_edges(void) {
 int main(void) {
   snprintf(dir, sizeof dir, "%s/sb-stprof-test-%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid()); setenv("SB_PROFSYNC", "0", 1);
   profiles_on_fail(on_fail); stprof_on_moved(on_moved);
-  test_list(); test_pin(); test_make(); test_move(); test_match(); test_cannot(); test_edges();
+  test_list(); test_pin(); test_make(); test_move(); test_main_name(); test_match(); test_cannot(); test_edges();
   char cmd[1300]; snprintf(cmd, sizeof cmd, "rm -rf %s", dir); if (system(cmd)) {}
   printf(fails ? "%d of %d checks FAILED\n" : "all ok (%d checks)\n", fails ? fails : checks, checks); return fails ? 1 : 0; }

@@ -193,7 +193,7 @@ static void name_done(void) {
   if (!n) { nudge_start(&W.nudge, K_RIGHT); return; }
   start_text(0);
   if (W.isNew) { snprintf(W.name, sizeof W.name, "%s", s); W.ask = 1; W.askNo = 0; W.edAt = app_now() - 0.5; return; } /* (then its addons: main's too, or not) */
-  const Profile *p = profiles_get(W.edId); if (p && !strcmp(p->name, s)) return;
+  const Profile *p = profiles_get(W.edId); if (p && !strcmp(p->name, s) && !p->noName) return; /* (main, not named on Stremio yet: Done gives it this name there too) */
   if (p && p->st) { wait_on(); stprof_update(W.edId, s, NULL, on_edited, (void *)(uintptr_t)W.seq); } else profiles_rename(W.edId, s); }
 /* a new one: made on Stremio, for every Stremio app; its rows come in once it is */
 static void on_new(int r, const char *id, void *ud) { NewP *n = ud; int here = n->seq == W.seq && W.open && W.mode == M_EDIT && W.isNew;

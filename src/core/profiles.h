@@ -32,7 +32,7 @@ typedef struct {
                                     account's other devices (and older versions, which go on with it) know where it went */
   /* the rest is read from the account's user (never in the list) */
   int st;                        /* a Stremio profile (main too, when the account says so) */
-  int hasPin, paused;            /* its PIN is Stremio's; paused: over the plan's number, shown but not to be chosen */
+  int hasPin, paused, noName;            /* its PIN is Stremio's; paused: over the plan's number, shown but not to be chosen */
   char own[64];                  /* main: the list's own name for it (name is Stremio's) */
   char pic[200];                 /* its Stremio picture ("" when it has none or a face was chosen here) */
 } Profile;

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <dirent.h>
 #include <pthread.h>
@@ -56,7 +57,7 @@ static void st_pic(const cJSON *e, char *out, size_t cap) { out[0] = 0; const ch
 static void overlay(void) {
   nall = npr; const cJSON *m = stprof_map(), *e; const char *me = sb_user_id(); if (!m || !me || !*me) return;
   cJSON_ArrayForEach(e, m) { if (!e->string || !cJSON_IsObject(e)) continue; const char *nm = pjs(e, "name", ""); int pin = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(e, "hasPin"));
-    if (!strcmp(e->string, me)) { for (int i = 0; i < npr; i++) if (!strcmp(pr[i].id, PROF_MAIN)) { Profile *p = &pr[i]; p->st = 1; p->hasPin = pin; snprintf(p->own, sizeof p->own, "%s", p->name); if (*nm) snprintf(p->name, sizeof p->name, "%.63s", nm); if (!p->seed && !p->pal) st_pic(e, p->pic, sizeof p->pic); } continue; } /* (main: its Stremio picture until a face was chosen) */
+    if (!strcmp(e->string, me)) { for (int i = 0; i < npr; i++) if (!strcmp(pr[i].id, PROF_MAIN)) { Profile *p = &pr[i]; p->st = 1; p->hasPin = pin; snprintf(p->own, sizeof p->own, "%s", p->name); p->noName = !*nm || !strcasecmp(nm, "Master Profile"); if (!p->noName) snprintf(p->name, sizeof p->name, "%.63s", nm); /* (what Stremio calls it until it is named there: the name it has here stays) */ if (!p->seed && !p->pal) st_pic(e, p->pic, sizeof p->pic); } continue; } /* (main: its Stremio picture until a face was chosen) */
     if (!st_id_ok(e->string) || nall >= npr + ST_MAX) continue;
     Profile *p = &pr[nall++]; memset(p, 0, sizeof *p); snprintf(p->id, sizeof p->id, "%s", e->string); snprintf(p->name, sizeof p->name, "%.63s", *nm ? nm : "Profile"); p->st = 1; p->hasPin = pin; p->paused = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(e, "locked"));
     /* its face: the one chosen on this device; its Stremio picture; the one it had here before it moved; one drawn from its id */
