@@ -1010,10 +1010,10 @@ static void ptr_frame(void) { if (player_open()) { if (PTR.on) ptr_hush(); PTR.d
   if (!d || !d->focus || (PTR.hasHv && hit_same(d, &PTR.hv))) return;
   if (PTR.movedAt && now - PTR.movedAt < PTR_SETTLE) { PTR.dirty = 1; return; } /* the page is still moving under the pointer */
   d->focus(d->a, d->b); ptr_keep(d); }
-void app_pointer_move(float x, float y) { if (x == PTR.x && y == PTR.y) return; PTR.x = x; PTR.y = y; if (player_open()) { ptr_hush(); return; } if (ptr_tremor(NOW)) { PTR.activeAt = NOW; return; } /* (a hand still moving keeps the TV's pointer up) */ ptr_show(); idle_touch_by("pointer moved"); PTR.dirty = 1; }
+void app_pointer_move(float x, float y) { if (x == PTR.x && y == PTR.y) return; PTR.x = x; PTR.y = y; if (saver_on()) return; if (player_open()) { ptr_hush(); return; } if (ptr_tremor(NOW)) { PTR.activeAt = NOW; return; } /* (a hand still moving keeps the TV's pointer up) */ ptr_show(); idle_touch_by("pointer moved"); PTR.dirty = 1; }
 void app_pointer_button(int down, float x, float y) {
   double now = NOW; PTR.x = x; PTR.y = y;
-  if (saver_on()) return; /* the screensaver covers the page: nothing under it is pressed */
+  if (saver_on()) { if (down) { saver_stop_for("pointer"); idle_touch(); PTR.eatUp = 1; } return; } /* a click wakes the screensaver without pressing what is under it */
   if (down) { ptr_show(); idle_touch();
     if (PTR.okKeyAt && now - PTR.okKeyAt < PTR_DEDUPE) { PTR.eatUp = 1; return; } /* the OK key of this same press came first */
     PTR.clickAt = now;
@@ -1031,8 +1031,8 @@ void app_pointer_button(int down, float x, float y) {
   const Hit *d = hit_at(x, y); if (d && hit_same(d, &PTR.act)) PTR.act.act(PTR.act.a, PTR.act.b); /* released on it: its own action */
 }
 /* the wheel = the Up/Down arrows (Left/Right for a sideways wheel), one per notch; it leaves the pointer out */
-void app_pointer_wheel(float dx, float dy) { double now = NOW; if (saver_on()) return; if (now - PTR.wheelAt < PTR_WHEEL || (!dx && !dy)) return; PTR.wheelAt = now; PTR.activeAt = now; idle_touch(); /* (scrolling is use: the pointer stays up) */ int k = dy > 0 ? K_UP : dy < 0 ? K_DOWN : dx > 0 ? K_RIGHT : K_LEFT; key_core(app_mirror_key(k), 1, 0); key_core(k, 0, 0); }
-void app_pointer_system(int show) { if (!show) { ptr_hide(); return; } if (player_open()) { ptr_hush(); return; }
+void app_pointer_wheel(float dx, float dy) { double now = NOW; if (saver_on()) { saver_stop_for("pointer"); idle_touch(); return; } if (now - PTR.wheelAt < PTR_WHEEL || (!dx && !dy)) return; PTR.wheelAt = now; PTR.activeAt = now; idle_touch(); /* (scrolling is use: the pointer stays up) */ int k = dy > 0 ? K_UP : dy < 0 ? K_DOWN : dx > 0 ? K_RIGHT : K_LEFT; key_core(k, 1, 0); key_core(k, 0, 0); }
+void app_pointer_system(int show) { if (!show) { ptr_hide(); return; } if (saver_on()) return; if (player_open()) { ptr_hush(); return; }
   if (PTR.arrowHid) { if (NOW - PTR.arrowAt < PTR_ARROW_WIN) { PTR.tvHid = 1; plat_pointer_visible(0); } /* the TV's pointer woken by the tremble of an arrow press: put away again */
     else if (PTR.tvHid) { PTR.tvHid = 0; PTR.activeAt = NOW; plat_pointer_visible(1); } /* the hand took the remote: the TV's pointer back (hiding it again here locked it on a TV that sends no movement while it is hidden), the app's own waits for a real movement */
     return; }
