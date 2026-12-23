@@ -88,6 +88,8 @@ const char *profiles_file_of(const char *id, char *out, size_t cap); /* an extra
 void profiles_user_changed(void);                 /* the account's user was read again: the list made again from it */
 int  profiles_is_st(const char *id);
 const char *profiles_resolve(const char *id);     /* the Stremio profile one of this app's own became, else id itself */
+const char *profiles_settled(const char *id);     /* the same once this device is through with that move: nothing of the old one left in a file here, the new one's made (NULL: not moved, or not yet). What still comes for the old one is the new one's */
+int  profiles_session(const char *id, char *out, size_t cap); /* a Stremio profile's own session, as kept on this device; 0: none */
 const char *profiles_moved(void);                 /* the one in use has become a Stremio profile: which one (NULL: no) */
 const Profile *profiles_to_move(int locked);      /* the next of this app's own still to be moved (locked 0: without a lock) */
 int  profiles_link(const char *id, const char *to, int adds); /* adds: it lacks what this one had (it was there before): the account's addons this one had on are added to its own when it opens */

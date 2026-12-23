@@ -94,6 +94,12 @@ int profsync_merge_bundle(const char *id, const cJSON *b, int *mineNewer) {
     cJSON_ArrayForEach(e, s.t) if (e->string && !strncmp(e->string, KF[f].pre, pl) && rev_get(id, e->string, NULL) > 0 && !cJSON_GetObjectItemCaseSensitive(fo, e->string + pl)) mine = 1; }
   src_close(&s); if (mineNewer && mine) *mineNewer = 1; if (ch) serial++; return ch; }
 
+int profsync_covers(const cJSON *a, const cJSON *b) { if (!cJSON_IsObject(a) || !cJSON_IsObject(b)) return 0;
+  for (int f = -1; f < NKF; f++) { const char *g = f < 0 ? "k" : KF[f].bun; const cJSON *ao = cJSON_GetObjectItemCaseSensitive(a, g), *bo = cJSON_GetObjectItemCaseSensitive(b, g), *e;
+    cJSON_ArrayForEach(e, bo) { const cJSON *v; long long r, ar; const char *by, *aby; if (!e->string || !take_triple(e, &v, &r, &by)) return 0; if (r <= 0) continue; /* (never set by anyone: no device takes it) */
+      if (!take_triple(cJSON_GetObjectItemCaseSensitive(ao, e->string), &v, &ar, &aby) || newer(r, by, ar, aby)) return 0; } }
+  return 1; }
+
 /* ---- the message ---- */
 cJSON *profsync_message(void) {
   if (!profiles_on()) return NULL;

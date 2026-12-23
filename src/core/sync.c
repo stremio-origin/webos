@@ -5,6 +5,7 @@
 #include "core/traktrows.h"
 #include "core/profiles.h"
 #include "core/stprof.h"
+#include "core/profcarry.h"
 #include "core/store.h"
 #include "core/app.h"
 #include "core/i18n.h"
@@ -41,7 +42,7 @@ static void on_person(void) { if (store_person_on() && profiles_is_st(profiles_a
 static void on_trakt_watchlist(void) { extern void board_reask_url_prefix(const char *pfx); traktrows_forget_watchlist(); board_reask_url_prefix("trakt:w/"); } /* (Trakt's watchlist changed elsewhere: its two rows asked again where they are) */
 void sync_init(void) {
   tw_watchlist_hook = on_trakt_watchlist; tw_rows_hook = traktrows_on;
-  bootAt = idleAt = app_now(); profiles_on_switch(on_person); stprof_on_session(on_person);
+  bootAt = idleAt = app_now(); profiles_on_switch(on_person); stprof_on_session(on_person); profcarry_on_sent(on_person);
   if (!sb_signed_in()) libBoot = addonBoot = 1; /* signing in fetches both itself */
   SDL_AddEventWatch(on_event, NULL);
 }

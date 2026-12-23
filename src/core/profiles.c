@@ -230,6 +230,12 @@ cJSON *profiles_absorb_now(const char *id) {
   store_writes_wait(); cJSON *t = read_person(id); char olds[8][12]; int n = olds_of(id, olds), got = absorb_files(t, olds, n); const char *k = fresh_key(id); if (k) set_str(t, "pKey", k); seed_new(t);
   char f[1200]; profiles_file_of(id, f, sizeof f); if (!store_write_json(f, t)) { cJSON_Delete(t); return NULL; }
   fresh_done(id); if (got) olds_settle(id); return t; }
+const char *profiles_settled(const char *id) { const Profile *p = rec(id), *t = p && p->to[0] && strcmp(id, PROF_MAIN) ? profiles_get(p->to) : NULL; char f[1200];
+  if (!t || !t->st || !strcmp(t->id, PROF_MAIN) || SWT.busy || !strcmp(profiles_active(), id) || !access(profiles_file_of(id, f, sizeof f), F_OK)) return NULL;
+  return !strcmp(profiles_active(), t->id) || !access(profiles_file_of(t->id, f, sizeof f), F_OK) ? t->id : NULL; }
+int profiles_session(const char *id, char *out, size_t cap) { out[0] = 0; if (!strcmp(id, PROF_MAIN) || !profiles_is_st(id)) return 0; const char *k = fresh_key(id);
+  if (store_person_on() && !strcmp(profiles_active(), id)) snprintf(out, cap, "%s", store_get("pKey", "")); else if (k) snprintf(out, cap, "%s", k);
+  else { store_writes_wait(); cJSON *t = read_person(id); snprintf(out, cap, "%s", pjs(t, "pKey", "")); cJSON_Delete(t); } return out[0] != 0; }
 int profiles_older_self(const char *id) { char o[8][12]; return olds_of(id, o) > 0; }
 void profiles_user_changed(void) { if (!pl()) return; char was[PROF_ID]; snprintf(was, sizeof was, "%s", pjs(pl(), "active", PROF_MAIN)); reread();
   const Profile *a = profiles_get(was); if (store_person_on() && (!a || a->del || a->paused)) { fprintf(stderr, "[profiles] the one in use is no longer there on Stremio\n"); use_main_now(); } } /* (its file stays: this app deletes only what was deleted in it) */

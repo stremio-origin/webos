@@ -5,8 +5,9 @@
    "name" the sealed payload at one of a few sizes, the rest a complete library item (type "other", removed, not
    temp, a full state). Names inside (never on the wire): "profiles", "prefs:<id>", "lib:<id>:<titleId>". Entries
    from before (plain "origin:<name>") are read once, merged, written sealed and emptied. A build without the secret
-   neither reads nor writes any. A deleted profile's entries are written again empty (the account has no delete). If
-   they vanish or do not open, each device goes on with its own copy and writes it back. */
+   neither reads nor writes any. A deleted profile's entries are written again empty (the account has no delete), and
+   those of a profile that moved to Stremio (core/stprof.h) too, once each thing in them was read back from where it now
+   lives. If they vanish or do not open, each device goes on with its own copy and writes it back. */
 #ifndef SB_PROFCARRY_H
 #define SB_PROFCARRY_H
 #include <stddef.h>
@@ -20,6 +21,9 @@ cJSON *carry_unwrap(const cJSON *item, char *name, size_t cap);
 void   profcarry_seen(const char *id, double mtimeMs);
 void   profcarry_fetch(void);                    /* the newer ones asked for, then merged (core/profsync.c) */
 int    profcarry_settled(void);                  /* the account's entries were read and merged since the start (or the carrier is off) */
+int    profcarry_idle(void);                     /* nothing being sealed or opened (the tests wait for it) */
 void   profcarry_tick(void);                     /* each frame: the list and the preferences pushed 3 s after a change */
+void   profcarry_gone(const char *id);           /* a Stremio profile was deleted from here: what is kept of it on the account, emptied */
+void   profcarry_on_sent(void (*f)(void));      /* told when titles a moved profile still had here were put in its Stremio library */
 void   profcarry_lib_changed(const cJSON *item); /* an extra profile's library item changed: sent when main's would be (once a minute, pause, close, end) */
 #endif

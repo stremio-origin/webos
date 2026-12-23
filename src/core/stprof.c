@@ -19,6 +19,7 @@ static Uint32 freshAt, nextTry, since;
 static const cJSON *user(void) { const cJSON *u = store_root_node("user"); return cJSON_IsObject(u) ? u : NULL; }
 static int is_master(void) { return user() && !js_str(user(), "parent_id", NULL); }
 const cJSON *stprof_map(void) { return is_master() ? js_obj(js_obj(user(), "premiumPrefs"), "userProfiles") : NULL; }
+int stprof_known(void) { return fresh && stprof_map() != NULL; }
 static int premium(void) { const char *e = js_str(user(), "premium_expire", NULL); if (!e) return 0; char now[40]; time_t t = time(NULL); struct tm tm; gmtime_r(&t, &tm); strftime(now, sizeof now, "%Y-%m-%dT%H:%M:%S", &tm); return strcmp(e, now) > 0; }
 static int limit(void) { const cJSON *f = js_obj(user(), "features"), *n = cJSON_GetObjectItemCaseSensitive(f, "profiles"); return cJSON_IsNumber(n) ? (int)n->valuedouble : premium() ? 6 : 1; } /* (as Stremio's own apps reckon it) */
 int stprof_can_add(void) { if (!is_master()) return 0; int n = cJSON_GetArraySize(stprof_map()); if (n < 1) n = 1; return n < limit() && n < PROF_MAX; }
@@ -87,7 +88,7 @@ void stprof_create(const char *name, const char *pin4, int clone, StIdCb cb, voi
   x->a = cJSON_CreateObject(); const cJSON *e; cJSON_ArrayForEach(e, stprof_map()) if (e->string) cJSON_AddTrueToObject(x->a, e->string); /* (those there before: the new one is not among them) */
   post("premiumPrefs/createProfile", o, on_made, x); }
 static void on_changed(int st, const unsigned char *b, size_t n, void *ud) { (void)n; Ask *x = ud; cJSON *j = st == 200 ? net_json(b) : NULL; int v = x->g != gen ? ST_NET : verdict(st, j, NULL, 1); net_json_free(j);
-  if (v == ST_OK) { int pin = cJSON_IsTrue(x->b), gone = cJSON_IsNull(x->b); if (gone) profiles_gone(x->id); patch(x->id, x->name[0] ? x->name : NULL, pin ? x->pin : NULL, gone); if (pin) profiles_keep_pin(x->id, x->pin[0] ? x->pin : NULL); stprof_refresh(NULL, NULL); }
+  if (v == ST_OK) { int pin = cJSON_IsTrue(x->b), gone = cJSON_IsNull(x->b); if (gone) { profiles_gone(x->id); profcarry_gone(x->id); } patch(x->id, x->name[0] ? x->name : NULL, pin ? x->pin : NULL, gone); if (pin) profiles_keep_pin(x->id, x->pin[0] ? x->pin : NULL); stprof_refresh(NULL, NULL); }
   if (x->cb) x->cb(v, x->ud); done(x); }
 void stprof_update(const char *id, const char *name, const char *pin4, StCb cb, void *ud) {
   if (!sb_auth_key()) { cb(ST_NO, ud); return; } cJSON *o = with_key(sb_auth_key()); cJSON_AddStringToObject(o, "profileId", uid(id)); add_opt(o, "name", name); add_opt(o, "pin", pin4); add_opt(o, "canManageAddons", NULL); add_opt(o, "avatar", NULL); add_opt(o, "gravatarHash", NULL);

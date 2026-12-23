@@ -20,6 +20,7 @@ typedef void (*StKeyCb)(int r, const char *key, void *ud);
 typedef void (*StAddonsCb)(cJSON *list, int joined, void *ud);   /* list: taken by the callback, NULL when not had */
 
 const cJSON *stprof_map(void);          /* the account's profiles by id, main too; NULL when it lists none (or this is itself a profile) */
+int  stprof_known(void);                /* they were read since the start: one not among them is gone */
 int  stprof_can_add(void);              /* the plan has room for one more */
 void stprof_refresh(StCb cb, void *ud); /* the list asked for again (cb may be NULL) */
 void stprof_refresh_soon(void);         /* the same, unless it was a moment ago */
