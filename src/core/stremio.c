@@ -1075,7 +1075,8 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
   const cJSON *subs = js_arr(s, "subtitles"); o->nsubs = subs ? cJSON_GetArraySize(subs) : 0; if (o->nsubs) stream_subs_keep(o->url[0] ? o->url : o->ext, subs, addon);
   return 1;
 }
-typedef struct { unsigned tok; int pending, total, cancelled, count, keep; char vid[SB_VID]; StreamPartCb part; StreamDoneCb done; StreamAnsCb ans; void *ud; cJSON *own; } StreamReq;
+typedef struct StreamReq { unsigned tok; int pending, total, cancelled, count, keep; char vid[SB_VID]; StreamPartCb part; StreamDoneCb done; StreamAnsCb ans; void *ud; cJSON *own; unsigned *ids; int nids; struct StreamReq *next; } StreamReq; /* (ids: its requests, for sb_streams_cancel) */
+static StreamReq *streamReqs; /* those still waiting for an addon */
 /* an addon's answer asked by Taste's "plays here" check, kept 10 minutes: the stream list opened soon after takes it
    instead of asking that addon again (never older: an addon's links may not last) */
 #define KEPT_N 6
@@ -1091,10 +1092,14 @@ static void streams_answer(StreamPart *p, const cJSON *arr) {
   if (arr) cJSON_ArrayForEach(s, arr) { if (g.n >= na) break; if (stream_parse(&g.items[g.n], s, p->name)) g.n++; }
   r->total += g.n; if (g.n) r->part(&g, p->idx, r->ud); else free(g.items);
 }
+static void stream_req_free(StreamReq *r) { for (StreamReq **q = &streamReqs; *q; q = &(*q)->next) if (*q == r) { *q = r->next; break; } cJSON_Delete(r->own); free(r->ids); free(r); }
+/* no longer wanted (another film's list opened, the stream chosen): its callbacks are not called again and the addons still
+   thinking are let go */
+void sb_streams_cancel(unsigned tok) { for (StreamReq *r = tok ? streamReqs : NULL; r; r = r->next) if (r->tok == tok && !r->cancelled) { r->cancelled = 1; for (int i = 0; i < r->nids; i++) net_cancel(r->ids[i]); return; } }
 static void stream_part_done(StreamPart *p) {
   StreamReq *r = p->req;
   --r->pending; if (!r->cancelled && r->ans) r->ans(r->pending, r->count, r->ud);
-  if (r->pending <= 0) { if (!r->cancelled) r->done(r->total, r->ud); cJSON_Delete(r->own); free(r); }
+  if (r->pending <= 0) { if (!r->cancelled) r->done(r->total, r->ud); stream_req_free(r); }
   free(p);
 }
 static void on_streams(int st, const unsigned char *b, size_t n, void *ud) {
@@ -1140,8 +1145,9 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
     StreamPart *p = calloc(1, sizeof *p); p->req = r; p->idx = idx++; p->at = SDL_GetTicks(); copy_str(p->name, sizeof p->name, addon_name(ad));
     char base[SB_ADDON_BASE], url[SB_ADDON_REQ], aq[SB_ADDON_Q]; addon_base(ad, base, sizeof base); addon_query(ad, aq, sizeof aq); addon_url(url, sizeof url, base, "stream", type, vid, NULL); addon_q_add(url, sizeof url, aq);
     r->pending++; if (!r->keep && kept_get(vid, p->idx)) { net_file("", on_kept_streams, p); continue; } /* (just asked by the check: its answer, on the next frame) */
-    net_get_timeout(url, 60000, on_streams, p); } /* slow debrid addons and on-demand scrapers can take 20-50 s: the official apps wait as long */
+    unsigned id = net_get_wide(url, 60000, on_streams, p); unsigned *ids = realloc(r->ids, (r->nids + 1) * sizeof *ids); if (ids) { r->ids = ids; ids[r->nids++] = id; } } /* slow debrid addons and on-demand scrapers can take 20-50 s: the official apps wait as long */
   r->count = r->pending; if (!r->pending) { done(0, ud); free(r); return 0; }
+  r->next = streamReqs; streamReqs = r;
   if (ans) ans(r->pending, r->count, ud); /* (how many were asked, at once: a wait can say how many are left from its start) */
   return r->tok;
 }

@@ -70,18 +70,23 @@ typedef struct Req {
   int size; double total;  /* net_size: only the headers are read */
   int file;                /* net_file: url is a local path */
   double startMs;          /* when a worker took it (monotonic ms): net_running_ms */
+  int wide;                /* net_get_wide: one of many asked at once */
   struct Req *next;
 } Req;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
-static Req *queue, *queueTail, *slowQ, *slowTail, *finished, *inflight[11], *fqueue, *fqueueTail;
+#define WORKERS 11  /* 0-4 take the quick requests (details, the account); 5-10 the slow ones (catalogs, up to 45 s each) */
+#define SLOW0 5
+/* the stream addons, all asked at once as the official apps do: a thread each, made when needed and gone after a quiet
+   while. They shared the six slow workers with the catalogs: with some dozens of addons, a few of them dead (up to 60 s
+   each), an addon that answers in a second was only asked a minute after the list was opened */
+#define WIDE_MAX 32
+#define WIDE_IDLE_S 20
+static Req *queue, *queueTail, *slowQ, *slowTail, *finished, *inflight[WORKERS + WIDE_MAX], *fqueue, *fqueueTail, *wideQ, *wideTail;
+static pthread_cond_t wideCv = PTHREAD_COND_INITIALIZER; static int wideUsed[WIDE_MAX], wideIdle, wideQueued;
 static pthread_cond_t slowCv = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t fcv = PTHREAD_COND_INITIALIZER;
 static unsigned nextId = 1; static int npending;
-#define WORKERS 11  /* 0-4 take the quick requests (catalogs, details, the account); 5-10 the slow ones (stream addons, up to
-                       60 s each): details never wait behind a debrid addon thinking. Six, not three: the official apps ask
-                       every stream addon at once, and three made the fourth addon onward wait behind the slow ones */
-#define SLOW0 5
 
 static size_t on_data(char *p, size_t s, size_t n, void *ud) {
   Req *r = ud; size_t add = s * n;
@@ -177,6 +182,8 @@ static CURL *thread_handle(int *keep) {
 #endif
   f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L); f_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 300L); f_easy_setopt(c, CURLOPT_MAXCONNECTS, 6L); if (shareH) f_easy_setopt(c, CURLOPT_SHARE, shareH); return c; }
 static void thread_handle_done(CURL *c, int keep) { if (!keep) { f_easy_cleanup(c); return; } f_easy_setopt(c, CURLOPT_HTTPHEADER, (struct curl_slist *)NULL); f_easy_setopt(c, CURLOPT_RESOLVE, (struct curl_slist *)NULL); f_easy_setopt(c, CURLOPT_POSTFIELDS, (char *)NULL); } /* (the lists and the body it pointed at go with the request) */
+/* a wide request no longer wanted stops within a second, even while its host has not answered at all */
+static int on_progress(void *ud, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) { (void)a; (void)b; (void)c; (void)d; return ((Req *)ud)->cancelled; }
 static void perform(Req *r) {
   int keep; CURL *c = thread_handle(&keep); if (!c) { r->status = 0; return; }
   struct curl_slist *hs = NULL;
@@ -185,6 +192,7 @@ static void perform(Req *r) {
   f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, r->timeoutMs > 20000 ? 15000L : 8000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, r->timeoutMs > 0 ? r->timeoutMs : 20000L); /* (a slow request, a stream addon waking a sleeping host: 15 s to connect) */
   f_easy_setopt(c, CURLOPT_USERAGENT, ua()); if (!r->size) f_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
   if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
+  if (r->wide && f_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, on_progress) == CURLE_OK) { f_easy_setopt(c, CURLOPT_XFERINFODATA, r); f_easy_setopt(c, CURLOPT_NOPROGRESS, 0L); }
   if (r->size) { f_easy_setopt(c, CURLOPT_TIMEOUT_MS, 10000L); f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header); f_easy_setopt(c, CURLOPT_HEADERDATA, r); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_size_data); hs = f_slist_append(hs, "Range: bytes=0-0"); }
   /* one header per line; one the caller names (User-Agent...) replaces curl's own */
   for (char *h = r->hdr, *nl; h && *h; h = nl ? nl + 1 : NULL) { nl = strchr(h, '\n'); if (nl) *nl = 0; if (*h) hs = f_slist_append(hs, h); if (nl) *nl = '\n'; }
@@ -227,20 +235,44 @@ unsigned net_file(const char *path, NetCb cb, void *ud) {
   pthread_cond_signal(&fcv); pthread_mutex_unlock(&mu);
   return r->id;
 }
+static void take(Req *r, int slot) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); r->next = NULL; inflight[slot] = r; r->startMs = ts.tv_sec * 1e3 + ts.tv_nsec / 1e6; } /* under mu */
+static void run_req(Req *r, int slot) {
+  if (!r->cancelled) { perform(r);
+    /* a JSON answer is parsed here, off the drawing thread (catalogs, metadata, streams: tens of ms each on a TV) */
+    parse_body(r); }
+  pthread_mutex_lock(&mu);
+  inflight[slot] = NULL; r->done = 1; r->next = finished; finished = r;
+  pthread_mutex_unlock(&mu);
+}
+static void *wide_worker(void *arg) { plat_thread_background(5);
+  int k = (int)(size_t)arg;
+  for (;;) {
+    pthread_mutex_lock(&mu);
+    struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += WIDE_IDLE_S; int late = 0;
+    while (!wideQ && !late) { wideIdle++; late = pthread_cond_timedwait(&wideCv, &mu, &until) != 0; wideIdle--; }
+    if (!wideQ) { wideUsed[k] = 0; pthread_mutex_unlock(&mu); return NULL; } /* (its curl handle goes with the thread: tls_end) */
+    Req *r = wideQ; wideQ = r->next; if (!wideQ) wideTail = NULL; wideQueued--;
+    take(r, WORKERS + k);
+    pthread_mutex_unlock(&mu);
+    run_req(r, WORKERS + k);
+  }
+}
+static void push_wide(Req *r) { /* under mu */
+  if (wideIdle <= wideQueued) for (int k = 0; k < WIDE_MAX; k++) if (!wideUsed[k]) { pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 1024 * 1024);
+      if (!pthread_create(&t, &at, wide_worker, (void *)(size_t)k)) { pthread_detach(t); wideUsed[k] = 1; } pthread_attr_destroy(&at); break; }
+  int any = 0; for (int k = 0; k < WIDE_MAX; k++) any |= wideUsed[k];
+  if (!any) { if (slowTail) slowTail->next = r; else slowQ = r; slowTail = r; pthread_cond_signal(&slowCv); return; } /* (no thread to be had: with the slow ones, as before) */
+  if (wideTail) wideTail->next = r; else wideQ = r; wideTail = r; wideQueued++; pthread_cond_signal(&wideCv);
+}
 static void *worker(void *arg) { plat_thread_background(5);
   int slot = (int)(size_t)arg;
   for (;;) {
     pthread_mutex_lock(&mu);
     if (slot >= SLOW0) while (!slowQ) pthread_cond_wait(&slowCv, &mu); else while (!queue) pthread_cond_wait(&cv, &mu);
     Req *r; if (slot >= SLOW0) { r = slowQ; slowQ = r->next; if (!slowQ) slowTail = NULL; } else { r = queue; queue = r->next; if (!queue) queueTail = NULL; }
-    r->next = NULL; inflight[slot] = r; { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); r->startMs = ts.tv_sec * 1e3 + ts.tv_nsec / 1e6; }
+    take(r, slot);
     pthread_mutex_unlock(&mu);
-    if (!r->cancelled) { perform(r);
-      /* a JSON answer is parsed here, off the drawing thread (catalogs, metadata, streams: tens of ms each on a TV) */
-      parse_body(r); }
-    pthread_mutex_lock(&mu);
-    inflight[slot] = NULL; r->done = 1; r->next = finished; finished = r;
-    pthread_mutex_unlock(&mu);
+    run_req(r, slot);
   }
   return NULL;
 }
@@ -285,7 +317,8 @@ int net_init(const char *ca) {
   return 1;
 }
 static void push_req(Req *r) { /* under mu */
-  if (r->timeoutMs > 20000) { if (slowTail) slowTail->next = r; else slowQ = r; slowTail = r; pthread_cond_signal(&slowCv); }
+  if (r->wide) push_wide(r);
+  else if (r->timeoutMs > 20000) { if (slowTail) slowTail->next = r; else slowQ = r; slowTail = r; pthread_cond_signal(&slowCv); }
   else { if (queueTail) queueTail->next = r; else queue = r; queueTail = r; pthread_cond_signal(&cv); }
 }
 /* one that is waited on as the user types (search suggestions): ahead of everything queued */
@@ -303,6 +336,9 @@ static unsigned enqueue_c(const char *url, const char *hdr, const char *post, co
 static unsigned enqueue_t(const char *url, const char *hdr, const char *post, long timeoutMs, NetCb cb, void *ud) { return enqueue_x(url, hdr, post, NULL, timeoutMs, 0, cb, ud); }
 static unsigned enqueue(const char *url, const char *hdr, const char *post, NetCb cb, void *ud) { return enqueue_t(url, hdr, post, 0, cb, ud); }
 unsigned net_get_timeout(const char *url, int timeoutMs, NetCb cb, void *ud) { return enqueue_t(url, NULL, NULL, timeoutMs, cb, ud); }
+unsigned net_get_wide(const char *url, int timeoutMs, NetCb cb, void *ud) {
+  Req *r = calloc(1, sizeof *r); r->url = strdup(url); r->cb = cb; r->ud = ud; r->timeoutMs = timeoutMs; r->wide = 1;
+  pthread_mutex_lock(&mu); unsigned id = r->id = nextId++; push_req(r); npending++; pthread_mutex_unlock(&mu); return id; }
 unsigned net_get(const char *url, NetCb cb, void *ud) { return enqueue(url, NULL, NULL, cb, ud); }
 unsigned net_get_hdr(const char *url, const char *hdr, NetCb cb, void *ud) { return enqueue(url, hdr, NULL, cb, ud); }
 unsigned net_size(const char *url, NetCb cb, void *ud) { return enqueue_x(url, NULL, NULL, NULL, 10000, 1, cb, ud); }
@@ -323,7 +359,8 @@ void net_cancel(unsigned id) {
   for (Req *r = queue; r; r = r->next) if (r->id == id) r->cancelled = 1;
   for (Req *r = slowQ; r; r = r->next) if (r->id == id) r->cancelled = 1;
   for (Req *r = fqueue; r; r = r->next) if (r->id == id) r->cancelled = 1;
-  for (int i = 0; i < WORKERS; i++) if (inflight[i] && inflight[i]->id == id) inflight[i]->cancelled = 1;
+  for (Req *r = wideQ; r; r = r->next) if (r->id == id) r->cancelled = 1;
+  for (int i = 0; i < WORKERS + WIDE_MAX; i++) if (inflight[i] && inflight[i]->id == id) inflight[i]->cancelled = 1;
   for (Req *r = finished; r; r = r->next) if (r->id == id) r->cancelled = 1;
   pthread_mutex_unlock(&mu);
 }
@@ -331,7 +368,7 @@ int net_pending(void) { return npending; }
 int net_running_ms(unsigned id) {
   int ms = -1; struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); double now = ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
   pthread_mutex_lock(&mu);
-  for (int i = 0; i < WORKERS; i++) if (inflight[i] && inflight[i]->id == id) { ms = (int)(now - inflight[i]->startMs); break; }
+  for (int i = 0; i < WORKERS + WIDE_MAX; i++) if (inflight[i] && inflight[i]->id == id) { ms = (int)(now - inflight[i]->startMs); break; }
   pthread_mutex_unlock(&mu); return ms; }
 /* parsed answers are freed on a thread of their own: deleting a catalog's tree (thousands of small blocks, made by a
    worker) took 10-25 ms of a frame on the TV */

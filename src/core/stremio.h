@@ -129,6 +129,7 @@ const char *sb_host_class(const char *url); /* an addon's address as the logs sa
 /* the same, also told after each answer how many addons are still out of how many (the "waiting for N addons" line) */
 typedef void (*StreamAnsCb)(int pending, int count, void *ud);
 unsigned sb_streams_ex(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, StreamAnsCb ans, void *ud);
+void sb_streams_cancel(unsigned tok); /* what sb_streams... returned: the list no longer wanted (0, or one already answered: nothing) */
 /* the addons that serve streams for this video, in the user's order (their names); then one of them alone, by that place */
 int sb_stream_addons(const char *type, const char *vid, char (*names)[96], int max);
 unsigned sb_streams_one(const char *type, const char *vid, int which, StreamPartCb part, StreamDoneCb done, void *ud);

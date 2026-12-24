@@ -24,6 +24,9 @@ unsigned net_post_hdr_t(const char *url, const char *body, const char *contentTy
 unsigned net_send(const char *method, const char *url, const char *headers, const void *body, size_t len, int timeoutMs, NetCb cb, void *ud);
 /* a GET allowed to take longer (or shorter) than the usual 20 s, e.g. stream addons that resolve debrid links */
 unsigned net_get_timeout(const char *url, int timeoutMs, NetCb cb, void *ud);
+/* the same for a request that is one of many the user waits on together (every stream addon for a film): up to 32 run at
+   once, never behind the catalogs or one another; cancelled, one stops within a second */
+unsigned net_get_wide(const char *url, int timeoutMs, NetCb cb, void *ud);
 void     net_cancel(unsigned id);
 void     net_pump(void);           /* delivers finished requests; call once per frame */
 /* inside a callback: the JSON body, already parsed on the network worker (else parsed now); the caller owns the tree */
