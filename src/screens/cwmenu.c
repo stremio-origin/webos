@@ -145,10 +145,10 @@ static void act(int a) {
     case A_STREAMS: close(); detail_open_streams(it.videoId); break;
     case A_PLAY: close(); app_open_item(&it); break;
     case A_RESTART: close(); app_play_from_start(&it); break;
-    case A_DETAILS: { close(); DetailParams p; memset(&p, 0, sizeof p); p.it = it; app_go(SCR_DETAIL, &p, 0); break; }
+    case A_DETAILS: { close(); { extern int kids_open(const Item *it); if (kids_open(&it)) break; } DetailParams p; memset(&p, 0, sizeof p); p.it = it; app_go(SCR_DETAIL, &p, 0); break; }
     case A_WATCHED: { int was = lib_is_marked_watched(&it); sound_play(SND_TOGGLE); if (was) fx_start(4, "eyeOff", T("Marked as unwatched")); else { fx_start(3, "check", T("Marked as watched")); card_mark_pop(it.id); } } close(); if (!strcmp(it.type, "series")) { cJSON *m = sb_meta_cached(it.type, it.id); if (m) on_meta_toggle(m, NULL); else sb_meta(it.type, it.id, on_meta_toggle, NULL); } else on_meta_toggle(NULL, NULL); break;
     case A_EDITHOME: close(); homeedit_open(); break;
-    case A_DISMISS: sound_play(SND_TOGGLE); close(); if (it.cw) { notify_cw_dismiss(&it); tw_play_drop(it.id); } else notify_up_dismiss(&it); /* (Trakt's pause of it: deleted there too) */ app_refresh_boards(); break; /* (the card fades where it stood, the rest glide over) */
+    case A_DISMISS: sound_play(SND_TOGGLE); close(); if (it.cw || it.airAt <= 0) { notify_cw_dismiss(&it); tw_play_drop(it.id); } else notify_up_dismiss(&it); /* (Trakt's pause of it: deleted there too) */ app_refresh_boards(); break; /* (the card fades where it stood, the rest glide over) */
     case A_PIN: { int on = !live_pinned(it.id); sound_play(SND_TOGGLE); live_pin(&it, on); fx_start(on ? 1 : 2, on ? "star" : "minus", T(on ? "Added to favorites" : "Removed from favorites")); close(); board_invalidate(); board_rebuild(); break; }
     case A_FORGET: sound_play(SND_TOGGLE); live_forget(it.id); fx_start(2, "minus", T("Removed from Live now")); close(); board_invalidate(); board_rebuild(); break;
     case A_CHSTREAMS: { close(); DetailParams p; memset(&p, 0, sizeof p); p.it = it; snprintf(p.it.videoId, sizeof p.it.videoId, "%s", it.id); p.openStreams = 1; app_go(SCR_DETAIL, &p, 0); break; } /* every stream, to pick one */
@@ -269,6 +269,8 @@ void cwmenu_show(const Item *it) {
     int pn = live_pinned(it->id); add(A_PIN, pn ? "minus" : "star", T(pn ? "Remove from favorites" : "Add to favorites"));
     if (live_used()) { ItemList b; int in = 0; if (live_band(&b)) { for (int i = 0; i < b.n; i++) if (!strcmp(b.items[i].id, it->id)) in = 1; itemlist_clear(&b); } if (in) add(A_FORGET, "eyeOff", T("Remove from Live now")); }
     goto laid; }
+  if (!strncmp(it->id, "plat:", 5)) { add(A_PLAY, "play", T("Open")); goto laid; } /* (a platform: its page) */
+  if (!strncmp(it->id, "tmdb:", 5)) { add(A_PLAY, "play", T("Play")); add(A_DETAILS, "info", T("Details")); goto laid; } /* (Stremio Claude: a TMDB title has no IMDb id yet: the library and marks wait for its page) */
   if (it->ep) add(A_STREAMS, "play", T("Streams")); else add(A_PLAY, "play", T(it->cw ? "Resume" : "Play"));
   Uint32 tm0 = SDL_GetTicks(); CwInfo ci; if (lib_cw_info(it, &ci) && (!it->ep || !strcmp(ci.vid, it->videoId))) add(A_RESTART, "restart", T("Watch from the beginning"));
   { int inL = lib_has(it->id); add(A_LIB, inL ? "minus" : "plus", T(inL ? "Remove from Library" : "Add to Library")); } /* (among the first) */
@@ -280,7 +282,8 @@ void cwmenu_show(const Item *it) {
   if (!it->ep) add(A_SIMILAR, "similar", T(SB_TASTE_MORE ? "More like this" : "Watch something similar"));
   if (!it->ep && sb_is_imdb(it->id)) add(A_REVIEWS, "reviews", T("Reviews"));
   if (SCR == SCR_HOME && home_edit_available()) add(A_EDITHOME, "pf_edit", T(home_rows_only() ? "Arrange rows" : "Home Studio")); /* (rows only, as Android TV and Samsung have it: named for what it does) */ /* Home's rows and their size (screens/homeedit.c) */
-  if (it->cw || it->airAt > 0) add(A_DISMISS, "close", T("Dismiss")); /* always the last: out of Continue Watching (until it is watched or marked again, or a newer episode is out) or Upcoming (until the next episode is another) */
+  int cwLib = SCR == SCR_LIB && !it->ep && !it->cw && lib_cw_info(it, &ci) && !notify_cw_hidden(lib_get(it->id), 0); /* (a Library card in progress: out of In progress and Continue Watching, kept in the Library) */
+  if (it->cw || cwLib || it->airAt > 0) add(A_DISMISS, "close", T("Dismiss")); /* always the last: out of Continue Watching (until it is watched or marked again, or a newer episode is out) or Upcoming (until the next episode is another) */
   if (getenv("SB_SLOWLOG")) fprintf(stderr, "[menu] options in %u ms\n", SDL_GetTicks() - tm0);
 laid:
   M.titleLines = (float)text_wrap_count(it->name, CW - 2 * PX, 2, 38, 700, -0.5f); if (M.titleLines < 1) M.titleLines = 1;

@@ -43,7 +43,7 @@ const char *store_data_dir(void) { return dir; }
 static const char *const PERSON[] = { "seekStep", "bingeWatch", "enableNextVideo", "nextCard", "showChapters", "seekPreviews", "seekPreviewsWait", "skipIntro",
   "aspectMode", "bgTrailer", "bgTrailerVol", "trailerPlace", "subsLang", "subsMode", "subtitleSize", "subsFont", "subsFontAr", "subsColor", "subsOutlineColor", "subsBgStyle",
   "subsBright", "subsPosPct", "subsPosition", "subsAssStyle", "defaultAudioTrack", "enableDefaultAudioTrack", "uiSound", "accent", "clockFormat", "spoilers",
-  "ssDelay", "uiLang", "libSort", "homeLayout", "homeScale", "homeStyle", "traktScrobble", "traktMarks", "traktCw", "traktRows",
+  "ssDelay", "uiLang", "libSort", "homeLayout", "homeScale", "homeStyle", "traktScrobble", "traktMarks", "traktCw", "traktRows", "traktUnmark",
   "lib", "streams", "notifs", "cwHide", "upHide", "twHide", "twPbDrop", "livePins", "liveRecent", "showPrefs", "wlDay", "prevReadySeen",
   "tasteMarks", "tasteStarts", "tasteQuiet", "tasteLast", "tasteRest", "tasteFall", "tasteCalls", "tasteListed", "tasteMoods", "tasteOffered", NULL }; /* (Taste: core/taste.h) */
 const char *store_person_key_at(int i) { return i >= 0 && i < (int)(sizeof PERSON / sizeof *PERSON) ? PERSON[i] : NULL; }
@@ -95,11 +95,11 @@ void store_root_remove(const char *k) { if (tfind(&R, k)) { cJSON_DeleteItemFrom
    (its flash can take tens of ms) */
 #include <pthread.h>
 typedef struct CW { char path[1200]; unsigned char *data; size_t len; struct CW *next; } CW;
-static CW *cwHead, *cwTail; static pthread_mutex_t cwMu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t cwCv = PTHREAD_COND_INITIALIZER; static int cwThread; static int cwBusy; static pthread_cond_t cwDone = PTHREAD_COND_INITIALIZER;
+static CW *cwHead, *cwTail; static pthread_mutex_t cwMu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t cwCv = PTHREAD_COND_INITIALIZER; static int cwThread; static int cwBusy; static char cwNow[1200]; /* the file being written */ static pthread_cond_t cwDone = PTHREAD_COND_INITIALIZER;
 static void cache_prune_soon(int failed);
 static int is_cache_path(const char *p);
 static void *cw_run(void *a) { plat_thread_background(15); (void)a;
-  for (;;) { pthread_mutex_lock(&cwMu); cwBusy = 0; pthread_cond_broadcast(&cwDone); while (!cwHead) pthread_cond_wait(&cwCv, &cwMu); CW *w = cwHead; cwHead = w->next; if (!cwHead) cwTail = NULL; cwBusy = 1; pthread_mutex_unlock(&cwMu);
+  for (;;) { pthread_mutex_lock(&cwMu); cwBusy = 0; pthread_cond_broadcast(&cwDone); while (!cwHead) pthread_cond_wait(&cwCv, &cwMu); CW *w = cwHead; cwHead = w->next; if (!cwHead) cwTail = NULL; cwBusy = 1; snprintf(cwNow, sizeof cwNow, "%s", w->path); pthread_mutex_unlock(&cwMu);
     if (!w->data) { remove(w->path); free(w); continue; } /* (a removal, in its turn after the writes before it) */
     int ok = write_all(w->path, w->data, w->len), cache = is_cache_path(w->path); size_t n = w->len; free(w->data); free(w);
     if (cache) { static long written; written += (long)n; if (!ok) { fprintf(stderr, "[cache] a write failed (the disk full?): pruning now\n"); cache_prune_soon(1); written = 0; } else if (written > cache_cap_bytes() / 8 && cache_cap_bytes() > 0) { cache_prune_soon(0); written = 0; } } } /* (kept under its cap while running, not only at start) */
@@ -121,7 +121,12 @@ void store_remove_file(const char *path) { remove(path);
   if (cwTail) cwTail->next = w; else cwHead = w; cwTail = w; pthread_cond_signal(&cwCv); pthread_mutex_unlock(&cwMu); }
 static void cache_path(const char *key, char *out, size_t cap);
 void cache_write(const char *key, const unsigned char *data, size_t len) { char p[1200]; cache_path(key, p, sizeof p); unsigned char *c = malloc(len ? len : 1); memcpy(c, data, len); write_later(p, c, len); }
-static void tree_flush(Tree *t) { if (!t->j || !t->dirty) return; t->dirty = 0; char *x = cJSON_PrintUnformatted(t->j); if (!x) return; if (!write_all(t->path, x, strlen(x))) fprintf(stderr, "[store] could not write a state file\n"); free(x); }
+/* what is queued for this file is older than what is about to be written: dropped, and one being written now ends first
+   (it could land after, and the file went back to how it was; the other files' writes, pictures mostly, are not waited for) */
+static void write_drop(const char *path) { pthread_mutex_lock(&cwMu);
+  CW **pp = &cwHead, *last = NULL; while (*pp) { CW *w = *pp; if (!strcmp(w->path, path)) { *pp = w->next; free(w->data); free(w); } else { last = w; pp = &w->next; } } cwTail = last;
+  while (cwThread && cwBusy && !strcmp(cwNow, path)) pthread_cond_wait(&cwDone, &cwMu); pthread_mutex_unlock(&cwMu); }
+static void tree_flush(Tree *t) { if (!t->j || !t->dirty) return; t->dirty = 0; char *x = cJSON_PrintUnformatted(t->j); if (!x) return; write_drop(t->path); if (!write_all(t->path, x, strlen(x))) fprintf(stderr, "[store] could not write a state file\n"); free(x); }
 void store_flush(void) { tree_flush(&R); tree_flush(&P); }
 /* while running, the state is printed here and written by the writer thread (the file is a few hundred KB with a
    library); store_flush() at exit writes it at once */

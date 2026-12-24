@@ -11,7 +11,7 @@
 #include "core/net.h"
 typedef struct MkvSession MkvSession;
 enum { MKV_STARTING = 0, MKV_HARVESTING = 1, MKV_FALLBACK = -1 };
-typedef struct { int n; char lang[16], name[128], codec[32]; int def, forced, sdh, text; } MkvTrack;   /* n = order among the file's subtitle tracks */
+typedef struct { int n; char lang[16], name[128], codec[32]; int def, forced, sdh, text, lines; } MkvTrack;   /* n = order among the file's subtitle tracks; lines: its index points, one a line (-1 not known yet or no index) */
 typedef struct { double s, e; const char *t; int an; float x, y; uint32_t color; int italic, bold, layer; } MkvLine; /* an 1-9 (0 = bottom centre), x/y in % of the frame (-1 = none), color 0 = the viewer's */
 typedef struct { double s, e; char name[96]; } MkvChapter;          /* seconds; e -1 when unknown */
 typedef struct { int n, num; char lang[16], name[128], codec[32]; int channels, def; } MkvAudio;  /* n = order among the file's audio tracks, num its track number */
@@ -69,6 +69,7 @@ typedef struct { unsigned char *d; long len; double s, e; unsigned ser; } MkvPic
 int  mkv_pic_at(MkvSession *s, int n, double t, MkvPic *out, int max, double *next, unsigned *ser); /* a picture track (PGS, VobSub, DVB): the packets up to the one showing at t, oldest first (copies, the caller frees d); *next the following one's start (-1 not read); *ser the showing one (0 none) */
 /* the TV's own bytes as they pass the app's relay (hproxy_tap_url's HpTapOps, ud the session): subtitle blocks kept as they go by */
 void mkv_tap_expect(MkvSession *s); /* the film plays through the relay: the reader waits a moment for its bytes before reading itself */
+void mkv_tap_off(MkvSession *s);    /* the relay was dropped: clear tap expectation so direct scanning resumes */
 void *mkv_tap_open(void *ud, long long at); void mkv_tap_feed(void *st, const unsigned char *p, long n); void mkv_tap_close(void *st); void mkv_tap_ref(void *ud, int d);
 void mkv_keep_raw(int on); /* 1: a SubStation track keeps its events as they are from the first (Styled chosen); 0: plain text only, as Plain always was */
 #endif

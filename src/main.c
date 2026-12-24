@@ -23,13 +23,36 @@ static volatile int profN; /* the profiler is the TV's */
 /* SB_PROF=1: a sampling profiler (SIGPROF every 2 ms records the program counter; the frame log prints the
    hottest addresses as offsets into the binary, to resolve with `nm -n build/webos/stremioorigin.dbg`) */
 #include <sys/time.h>
+/* the registers a crash report and the profiler read: ARM32 on the TVs (and the Android TV build); other CPUs where
+   the same code is built for an emulator */
+#if defined(__arm__)
+#  define UC_PC(u) ((u)->uc_mcontext.arm_pc)
+#  define UC_LR(u) ((u)->uc_mcontext.arm_lr)
+#  define UC_FP(u) ((u)->uc_mcontext.arm_fp)
+#  define UC_SP(u) ((u)->uc_mcontext.arm_sp)
+#elif defined(__aarch64__)
+#  define UC_PC(u) ((u)->uc_mcontext.pc)
+#  define UC_LR(u) ((u)->uc_mcontext.regs[30])
+#  define UC_FP(u) ((u)->uc_mcontext.regs[29])
+#  define UC_SP(u) ((u)->uc_mcontext.sp)
+#elif defined(__x86_64__)
+#  define UC_PC(u) ((u)->uc_mcontext.gregs[REG_RIP])
+#  define UC_LR(u) (0UL)
+#  define UC_FP(u) ((u)->uc_mcontext.gregs[REG_RBP])
+#  define UC_SP(u) ((u)->uc_mcontext.gregs[REG_RSP])
+#else
+#  define UC_PC(u) (0UL)
+#  define UC_LR(u) (0UL)
+#  define UC_FP(u) (0UL)
+#  define UC_SP(u) (0UL)
+#endif
 #define PROF_N 8192
 static unsigned long profPc[PROF_N], profLr[PROF_N], profUp[PROF_N][3]; static volatile int profN; static unsigned long profBase; static unsigned long stackLo, stackHi;
 #include <sys/syscall.h>
 static long profTid; /* SB_PROF=main: only the drawing thread's samples */
-static void on_prof(int sig, siginfo_t *si, void *uc) { (void)sig; (void)si; if (profTid && syscall(SYS_gettid) != profTid) return; ucontext_t *u = uc; int n = profN; if (n < PROF_N) { profPc[n] = u->uc_mcontext.arm_pc; profLr[n] = u->uc_mcontext.arm_lr;
+static void on_prof(int sig, siginfo_t *si, void *uc) { (void)sig; (void)si; if (profTid && syscall(SYS_gettid) != profTid) return; ucontext_t *u = uc; int n = profN; if (n < PROF_N) { profPc[n] = UC_PC(u); profLr[n] = UC_LR(u);
     /* three callers up the frame-pointer chain (a build with SB_FP=1: [fp] = the caller's fp, [fp + 4] = its return address) */
-    unsigned long fp = u->uc_mcontext.arm_fp; for (int k = 0; k < 3; k++) { if (fp < stackLo || fp + 8 > stackHi || (fp & 3)) { profUp[n][k] = 0; fp = 0; continue; } profUp[n][k] = ((unsigned long *)fp)[1]; fp = ((unsigned long *)fp)[0]; }
+    unsigned long fp = UC_FP(u); for (int k = 0; k < 3; k++) { if (fp < stackLo || fp + 8 > stackHi || (fp & 3)) { profUp[n][k] = 0; fp = 0; continue; } profUp[n][k] = ((unsigned long *)fp)[1]; fp = ((unsigned long *)fp)[0]; }
     profN = n + 1; } }
 static void prof_maps(void) { FILE *m = fopen("/proc/self/maps", "r"); if (!m) return; char l[300]; while (fgets(l, sizeof l, m)) if (strstr(l, "r-xp") && strchr(l, '/')) fprintf(stderr, "[maps] %s", l); fclose(m); }
 /* the hottest 64-byte buckets, and for the hottest one the callers (link register) in our own binary */
@@ -61,7 +84,7 @@ static void prof_start(void) {
   struct itimerval it = { { 0, 2000 }, { 0, 2000 } }; setitimer(ITIMER_PROF, &it, NULL);
 }
 static void on_crash(int sig, siginfo_t *si, void *uc) {
-  ucontext_t *u = uc; char b[512]; int n = snprintf(b, sizeof b, "[crash] signal %d addr %p pc %p lr %p sp %p\n", sig, si ? si->si_addr : NULL, (void *)u->uc_mcontext.arm_pc, (void *)u->uc_mcontext.arm_lr, (void *)u->uc_mcontext.arm_sp);
+  ucontext_t *u = uc; char b[512]; int n = snprintf(b, sizeof b, "[crash] signal %d addr %p pc %p lr %p sp %p\n", sig, si ? si->si_addr : NULL, (void *)UC_PC(u), (void *)UC_LR(u), (void *)UC_SP(u));
   if (write(2, b, n) < 0) {}
   FILE *m = fopen("/proc/self/maps", "r"); if (m) { char l[300]; while (fgets(l, sizeof l, m)) if (strstr(l, "stremioorigin")) fputs(l, stderr); fclose(m); }
   fflush(stderr); _exit(4);
@@ -81,6 +104,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
 #include "ui/icon.h"
 #include "core/keys.h"
 #include "core/app.h"
+#include "core/platforms.h"
 #include "core/pace.h"
 #include "core/stress.h"
 #include "core/video.h"
@@ -98,6 +122,7 @@ static int vsyncOn __attribute__((unused));   /* SB_VSYNC=1: let the driver wait
 #include "screens/search.h"
 #include "screens/settings.h"
 #include "screens/splash.h"
+#include "core/profiles.h"
 #include "screens/player.h"
 #include "core/away.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -149,6 +174,8 @@ static void run_script(const char *script, int frame) {
     if (f == frame && !strncmp(c + 1, "move ", 5)) { float x, y; if (sscanf(c + 6, "%f %f", &x, &y) == 2) app_pointer_move(x, y); continue; } /* "300:move 400 600", "320:click 400 600", "340:wheel -1" */
     if (f == frame && !strncmp(c + 1, "click ", 6)) { float x, y; if (sscanf(c + 7, "%f %f", &x, &y) == 2) { app_pointer_button(1, x, y); app_pointer_button(0, x, y); } continue; }
     if (f == frame && !strncmp(c + 1, "wheel ", 6)) { app_pointer_wheel(0, (float)atof(c + 7)); continue; }
+    if (f == frame && !strncmp(c + 1, "plat ", 5)) { Item it; memset(&it, 0, sizeof it); int id = atoi(c + 6); const PlatTheme *t = platform_theme(id); /* "200:plat 8": a platform's page, as from Home's row (development: its screenshots) */
+      snprintf(it.id, sizeof it.id, "plat:%d", id); snprintf(it.name, sizeof it.name, "%s", t ? t->name : "Platform"); platform_open(&it); continue; }
     if (f == frame && !strcmp(c + 1, "hub")) { extern void hub_open(int, const char *); hub_open(0, NULL); continue; } /* "200:hub": All channels opened as from Home */
     if (f == frame) { if (!strcmp(c + 1, "okdown")) app_key(K_OK, 1, 0); else if (!strcmp(c + 1, "okup")) app_key(K_OK, 0, 0); else { int k = script_key(c + 1); if (k) { app_key(k, 1, 0); app_key(k, 0, 0); } } } /* (okdown/okup: a held OK, for the holds) */
     else if (f + 40 == frame && !strncmp(c + 1, "hold", 4)) { app_key(K_OK, 0, 0); }
@@ -201,7 +228,7 @@ static void mem_guard(void) {
         int lvl = 0; if (tot > 0 && rss > 0) { if (rss > tot * 30 / 100) lvl = 1; if (rss > tot * 40 / 100) lvl = 2; }
         if (fr >= 0 && fr < 60 && lvl < 1) lvl = 1; if (fr >= 0 && fr < 35) lvl = 2; /* (a 641 MB TV runs with 70-120 MB free on its own: only real shortage counts) */
         int film = player_open() && !player_page_under();
-        if (lvl >= 2) { img_release_unused(4); gfx_pool_clear(); }
+        if (lvl >= 2) { img_release_unused(4); gfx_pool_clear(); { extern void sp_trim(void); sp_trim(); } }
         else if (lvl == 1) { img_release_unused(img_budget_mb() / 2); gfx_pool_clear(); }
         else if (film) { img_release_unused(12); gfx_pool_clear(); } /* (back on the page, they come again as they are drawn) */
         { extern void sp_mem_level(int); sp_mem_level(lvl); } /* the seek previews' decoders rest while the TV is nearly out */
@@ -245,7 +272,7 @@ int main(int argc, char **argv) {
   gl_config(getenv("SB_GLCFG") ? atoi(getenv("SB_GLCFG")) : 0); /* 0 RGBA8, 1 RGB8 (no alpha), 2 RGB565: which surface the compositor takes without a copy */
   store_init(plat_data_dir()); /* before the window: the drawing size is a setting */
   if (getenv("SB_SP_SELFTEST")) { extern int sp_selftest(void); exit(sp_selftest() ? 0 : 3); } /* development: the seek previews' file rules (core/seekprev.c) */
-  { extern void profiles_account_enter(const char *); extern const char *sb_user_id(void); sb_profiles_init(); { extern void p2p_server_init(void); p2p_server_init(); } profiles_account_enter(sb_user_id());
+  { extern void profiles_account_enter(const char *); extern const char *sb_user_id(void); sb_profiles_init(); { extern void p2p_server_init(void); p2p_server_init(); } { extern void oldprof_take(void); oldprof_take(); } profiles_account_enter(sb_user_id()); { extern void oldprof_bring(void); oldprof_bring(); } /* (Stremio Claude: its older profiles brought over once) */
     { const char *pa = getenv("SB_PROF_ADD"); extern int profiles_add(const char *, unsigned, int, char *, size_t); char pid[12]; if (pa && *pa && sb_user_id() && profiles_add(pa, 0x7f3a9c21u, 3, pid, sizeof pid)) fprintf(stderr, "[profiles] development: a profile added (%s)\n", pid); } } /* (SB_PROF_ADD=Name: a test profile, for the account carrier's test) */ /* the person last in use (with one profile: nothing at all) */
   { extern void crashrep_start(void); crashrep_start(); } /* (a refused report dropped; one from a crash at start sent now, before the window) */
   { extern void supportcard_start(int autoReload); supportcard_start(argc > 1 && argv[1] && strstr(argv[1], "autoReload") != NULL); } /* (a real start counted for the support card; the TV relaunching it on its own is not one) */
@@ -286,6 +313,7 @@ int main(int argc, char **argv) {
   plat_post_window(win);
   SDL_StopTextInput();
   int dw, dh; SDL_GL_GetDrawableSize(win, &dw, &dh);
+  { int aw = 0, ah = 0; SDL_GetWindowSize(win, &aw, &ah); if (aw > 0 && ah > 0) { w = aw; h = ah; } else if (dw > 0 && dh > 0) { w = dw; h = dh; } }
   fprintf(stderr, "[start] %s window %dx%d drawable %dx%d\n", plat_device_name(), w, h, dw, dh);
   crashrep_stage("gpu"); if (!gfx_init(dw, dh)) return 1;
   video_set_surface(dw, dh); /* the TV reads the video plane's rectangle in the drawable's pixels (720p light: 1280x720) */
@@ -295,14 +323,18 @@ int main(int argc, char **argv) {
     static GfxTarget screen; if (gfx_target_create(&screen, dw, dh)) gfx_set_screen_fbo(screen.fbo); else fprintf(stderr, "[start] no offscreen picture: the window stays hidden and blank\n"); }
 #endif
   /* data + the services */
-  crashrep_stage("network"); char p[1100]; snprintf(p, sizeof p, "%s/cacert.pem", plat_asset_dir()); net_init(p);
+  crashrep_stage("network"); char p[1100]; snprintf(p, sizeof p, "%s/cacert.pem", plat_asset_dir()); net_init(p); { extern void netproxy_load(void); netproxy_load(); } /* (Stremio Claude: the person's proxy, if any) */
 #ifdef SB_WEBOS
   cache_prune_start(40); /* the app partition is small and shared with every app's install */
 #else
   cache_prune_start(400);
 #endif
   snprintf(p, sizeof p, "%s/cache", store_data_dir()); img_init(p); img_set_draw_scale(gfx_scale());
+#ifdef SB_WEBOS
+  if (memMb > 0) img_set_budget_mb(memMb < 1200 ? 40 : memMb < 2500 ? 80 : 128); /* ~2 GB TVs share RAM with compositor + 4K media pipeline: 80 MB (~400 posters) stays clear of OOM while keeping tab warm-up active */
+#else
   if (memMb > 0) img_set_budget_mb(memMb < 1200 ? 40 : memMb < 3000 ? 128 : 192); /* pictures under the RAM the TV has (the shared atlas, backdrop and text add ~20 MB) */
+#endif
   i18n_init(plat_asset_dir(), getenv("SB_LANG") ? getenv("SB_LANG") : store_get("uiLang", "auto")); /* SB_LANG=ar: development */
   crashrep_stage("fonts"); if (!text_init(plat_asset_dir(), gfx_scale())) return 1;
   if (getenv("SB_WHOS_FIT")) { extern int whos_fit_check(const char *assetDir); int bad = whos_fit_check(plat_asset_dir()); return bad ? 2 : 0; } /* (development / test: the words of the profiles pages in every language) */
@@ -314,6 +346,7 @@ int main(int argc, char **argv) {
   text_set_rtl(i18n_rtl()); icon_init(plat_asset_dir()); sb_init(); { extern void taste_init(void); taste_init(); } /* (Taste: after the store and the profiles) */
   crashrep_stage("account"); app_init(); player_init(); crashrep_stage("frame");
   app_register(SCR_LOGIN, &loginScreen); app_register(SCR_HOME, &homeScreen); app_register(SCR_DISC, &discScreen); app_register(SCR_LIB, &libScreen);
+  app_register(SCR_MOVIES, &moviesScreen); app_register(SCR_SERIES, &seriesScreen); app_register(SCR_ANIME, &animeScreen); app_register(SCR_PLATFORM, &platformScreen); /* (Stremio Claude: its own tabs) */
   app_register(SCR_DETAIL, &detailScreen); app_register(SCR_SIM, &simScreen); app_register(SCR_SEARCH, &searchScreen); app_register(SCR_SET, &setScreen); app_card_menu_hook = cwmenu_show;
   if (sb_signed_in() || getenv("SB_SKIP_LOGIN")) { app_go(SCR_HOME, NULL, 1); splash_start(1, 0); } /* SB_SKIP_LOGIN: the default rows without an account (development) */
   else { app_splash_done = 1; app_go(SCR_LOGIN, NULL, 1); }
@@ -347,7 +380,7 @@ int main(int argc, char **argv) {
       else if (e.type == SDL_MOUSEMOTION) { if (e.motion.x || e.motion.y) app_pointer_move(e.motion.x * SB_W / w, e.motion.y * SB_H / h); }
       else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) { if (e.button.button == SDL_BUTTON_LEFT) app_pointer_button(e.type == SDL_MOUSEBUTTONDOWN, e.button.x * SB_W / w, e.button.y * SB_H / h); }
       else if (e.type == SDL_MOUSEWHEEL) app_pointer_wheel((float)e.wheel.x, (float)e.wheel.y);
-      else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) { SDL_GL_GetDrawableSize(win, &dw, &dh); gfx_resize(dw, dh); }
+      else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) { SDL_GL_GetDrawableSize(win, &dw, &dh); { int aw = 0, ah = 0; SDL_GetWindowSize(win, &aw, &ah); if (aw > 0 && ah > 0) { w = aw; h = ah; } else if (dw > 0 && dh > 0) { w = dw; h = dh; } } gfx_resize(dw, dh); video_set_surface(dw, dh); }
     }
     Uint32 now = SDL_GetTicks(); float dt = (now - last) / 1000.0f, dtReal = dt; last = now; /* (dtReal: behind another app, the time as it went: #69) */
     { float pp = (float)pace_period() / 1000.0f; if (pp <= 0) pp = 1 / 60.0f; /* motion on the 60 Hz clock: an on-time frame is one period (no millisecond jitter); a slow one moves it 3 periods at most (no jump) */
@@ -440,9 +473,9 @@ int main(int argc, char **argv) {
 #ifdef SB_WEBOS
           med = hzIv[hzN / 2]; /* (webOS: the middle one. Its quicker quarter came out at 20.1 ms on a TV that shows 48 (20.8 ms): paced at 50 its frames still came every 20.9 ms, the worst ones 24-25 ms; at 48 they come in step) */
 #endif
-          static const int R[] = { 48, 50, 60 }; int hz = 0;
-          for (int i = 0; i < 3; i++) { float d = fabsf(1000.0f / R[i] - med); if (d < best && d < 0.6f) { best = d; hz = R[i]; } }
-          fprintf(stderr, "[pace] frames reach the screen every %.1f ms (%.1f to %.1f)\n", med, hzIv[hzN / 10], hzIv[hzN - 1 - hzN / 10]); if (hz) pace_set_hz(hz); else { if (++hzTries < 30) { hzState = 0; hzNext = SDL_GetTicks() + 20000; }
+          static const int R[] = { 48, 50, 60, 120 }; int hz = 0;
+          for (int i = 0; i < 4; i++) { float d = fabsf(1000.0f / R[i] - med); if (d < best && d < 0.6f) { best = d; hz = R[i]; } }
+          fprintf(stderr, "[pace] frames reach the screen every %.1f ms (%.1f to %.1f)\n", med, hzIv[hzN / 10], hzIv[hzN - 1 - hzN / 10]); if (hz) pace_set_hz(hz > 60 ? 60 : hz); else { if (++hzTries < 30) { hzState = 0; hzNext = SDL_GetTicks() + 20000; }
 #ifdef SB_WEBOS
             if (med > 1000.0f / 48 + 0.6f && hzTries == 1) { pace_set_hz(48); fprintf(stderr, "[pace] no rate matched (busy): paced at 48 meanwhile, measured again later\n"); } /* (webOS shows an app's frames at 48 at most, and its frames came slower still: aimed at 60 they alternate 21 and 33 ms, a judder; held at 48 each comes in step with the screen) */
 #endif
@@ -475,9 +508,9 @@ int main(int argc, char **argv) {
     mem_guard();
     { /* every 30 s a line of where the memory is (the TV ends an app that takes too much: the shared log then says what grew) */
       static Uint32 memAt; if (SDL_GetTicks() - memAt >= 30000 || !memAt) { memAt = SDL_GetTicks(); int rss, swp; plat_mem_self(&rss, &swp); long tb, pb; int tn; gfx_mem(&tb, &tn, &pb); crashrep_perf_mem(rss, plat_mem_free_mb(), plat_mem_total_mb());
-        static const char *SN[] = { "sign-in", "home", "discover", "library", "title", "similar", "search", "settings" };
+        static const char *SN[] = { "sign-in", "home", "discover", "library", "title", "similar", "search", "settings", "movies", "series", "anime", "platform" }; /* (Stremio Claude) */
         fprintf(stderr, "[mem] app %d MB (swap %d) · TV free %d MB · pictures %d of %d MB · textures %ld MB in %d (kept for reuse %ld MB) · %s%s%s\n", rss, swp, plat_mem_free_mb(), img_used_mb(), img_budget_mb(),
-          tb >> 20, tn, pb >> 20, (unsigned)SCR < 8 ? SN[SCR] : "?", player_open() ? " · player" : "", asssubs_on() ? " · styled subtitles" : ""); img_log_stats(); } }
+          tb >> 20, tn, pb >> 20, (unsigned)SCR < SCR_N ? SN[SCR] : "?", player_open() ? " · player" : "", asssubs_on() ? " · styled subtitles" : ""); img_log_stats(); } }
     if (shot && frame == shotAt) { screenshot(shot, dw, dh); if (getenv("SB_SHOT_EXIT")) app_quit(); }
     if (frame % 60 == 0) { struct stat sst; if (!stat("/tmp/sb_shot_now", &sst) && !remove("/tmp/sb_shot_now")) { screenshot("/tmp/sb_shot.png", dw, dh); } }
     if (frame % 60 == 45) { struct stat sst; char vp[1200]; snprintf(vp, sizeof vp, "%s/sb_saver_now", plat_data_dir()); if (!stat(vp, &sst) && !remove(vp)) { extern void saver_preview(void); saver_preview(); } } /* development: the screensaver now, on a running TV app */

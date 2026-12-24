@@ -47,6 +47,11 @@ int  profiles_add(const char *name, unsigned seed, int pal, char *outId, size_t 
 int  profiles_rename(const char *id, const char *name);
 void profiles_short(const char *in, char *out, size_t cap); /* a name cut to PROF_NAME_MAX characters (older, longer ones shown so) */
 int  profiles_set_face(const char *id, unsigned seed, int pal);
+/* (Stremio Claude) a child's profile, and its daily limit (minutes) and bedtime (minutes after midnight; 0 none) */
+int  profiles_set_kids(const char *id, int on);
+int  profiles_kids(const char *id);
+int  profiles_kids_int(const char *id, const char *what, int def); /* what: "Limit" or "Bed" */
+void profiles_set_kids_int(const char *id, const char *what, int v);
 int  profiles_set_pin(const char *id, const char *pin4);   /* pin4 NULL: unlocked */
 int  profiles_check_pin(const char *id, const char *pin4); /* 1 right (or not locked) */
 int  profiles_locked(const char *id);

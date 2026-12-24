@@ -953,6 +953,7 @@ typedef struct {
   unsigned char *pre; long pn, pcap; int preOver; /* the bytes that came before the file's tracks were known: held (16 MB at most), parsed once they are */
 } Tap;
 void mkv_tap_expect(MkvSession *s) { if (!s) return; lock(s); s->tapWanted = 1; unlock(s); } /* (the player: the film goes through the relay) */
+void mkv_tap_off(MkvSession *s) { if (!s) return; lock(s); s->tapWanted = 0; s->tapSeen = 0; s->tapLo = 0; s->tapHi = 0; unlock(s); }
 void mkv_tap_ref(void *ud, int d) { if (d > 0) mkv_retain(ud); else mkv_release(ud); }
 static void tap_replay(MkvSession *s) { lock(s); unsigned char *b = s->rawPend; long n = s->rawN; long long at = s->rawAt; s->rawPend = NULL; s->rawN = 0; unlock(s); if (!b) return;
   Tap t; memset(&t, 0, sizeof t); t.s = s; t.pos = at; t.mode = at == 0 ? 1 : 0; t.clRaw = -1; mkv_tap_feed(&t, b, n); free(t.eb); free(t.sb); free(b);
@@ -1066,7 +1067,8 @@ const char *mkv_error(MkvSession *s) { return s ? s->err : "none"; }
 int mkv_tracks(MkvSession *s, MkvTrack *out, int max) {
   if (!s) return 0; lock(s); int n = 0;
   if (s->listed) for (int k = 0; k < s->info.ntr; k++) { Track *t = &s->info.tr[k]; if (t->type != 17) continue;
-    if (n < max) { MkvTrack *o = &out[n]; memset(o, 0, sizeof *o); o->n = t->n; snprintf(o->lang, sizeof o->lang, "%s", t->lang); snprintf(o->name, sizeof o->name, "%s", t->name); snprintf(o->codec, sizeof o->codec, "%s", t->codec); o->def = t->def; o->forced = t->forced; o->sdh = t->sdh; o->text = t->kind == 1 || t->kind == 2; }
+    if (n < max) { MkvTrack *o = &out[n]; memset(o, 0, sizeof *o); o->n = t->n; snprintf(o->lang, sizeof o->lang, "%s", t->lang); snprintf(o->name, sizeof o->name, "%s", t->name); snprintf(o->codec, sizeof o->codec, "%s", t->codec); o->def = t->def; o->forced = t->forced; o->sdh = t->sdh; o->text = t->kind == 1 || t->kind == 2;
+      o->lines = -1; for (int j = 0; j < s->nts; j++) if (s->ts[j].tr == t && s->ts[j].state >= 1 && !s->ts[j].scan) o->lines = s->ts[j].total; }
     n++; }
   unlock(s); return n < max ? n : max;
 }

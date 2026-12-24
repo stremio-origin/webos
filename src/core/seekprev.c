@@ -92,6 +92,7 @@ typedef struct Ctx {
   int barT, barB, barN; /* the film's black bars (rows of the small picture), the least seen over its first pictures with something in them */ /* prep: the next episode's, made ahead (48 pictures, kept on this device) */
 } Ctx;
 static Ctx *cur; static pthread_mutex_t gmu = PTHREAD_MUTEX_INITIALIZER;
+static int curBusy; /* atomic snapshot of whether cur is buffering or low-buffer (read by prepC's may_fill without dereferencing cur) */
 /* Memory. Decoding one keyframe of a film above 1080p takes far more than its picture: on the Android TV emulator
    (1 GB) two decoders on a 4K HEVC remux took the app from about 120 MB to 245-270 MB and the TV down to 14 MB free,
    where the system ends the app. So: a source above 1080p has one decoder, never two; while the app's memory guard
@@ -192,7 +193,7 @@ static int may_fill(Ctx *c, double now) { /* the film first, always: no fill whi
 #else
   if (now < c->fillUntil || now - c->playSince < 2) return 0; /* (a TV: 2 s of play after a seek, then the buffer decides) */
 #endif /* (playing without a stall first: 2 s on a roomy link, 10 s otherwise; after a stall, a while longer) */
-  if (c->ahead < 0) { Ctx *p = c->prep == 1 ? cur : NULL; return !(p && (p->buffering || (p->ahead >= 0 && p->ahead < 18))); } /* (nothing plays it: a download, or the next episode, made only while the one playing has a good buffer) */
+  if (c->ahead < 0) return !(c->prep == 1 && __atomic_load_n(&curBusy, __ATOMIC_RELAXED)); /* (nothing plays it: a download, or the next episode, made only while the one playing has a good buffer) */
   if (c->ahead < c->prevAhead - 2) { c->steadySince = 0; c->backUntil = now + 10; return 0; } /* (the buffer draining: the readers step back) */
 #ifdef SB_PHONE
   double need = c->tight || c->heavy ? 27 : 18; /* (seconds buffered: the player keeps at most 30) */
@@ -441,7 +442,7 @@ int sp_fetch_key(MkvSession *m, int k, long maxBytes, unsigned char **frame, lon
 
 /* ---- the player's side ---- */
 int sp_torrents(void) { return prev_enabled() && !strcmp(store_get("seekPreviewsTorrent", "false"), "true"); }
-static void ctx_close(void) { spHold = 0; /* (the film gone: no conversion of it to wait for) */ pthread_mutex_lock(&gmu); Ctx *c = cur; cur = NULL; pthread_mutex_unlock(&gmu); if (!c) return;
+static void ctx_close(void) { spHold = 0; __atomic_store_n(&curBusy, 0, __ATOMIC_RELAXED); /* (the film gone: no conversion of it to wait for) */ pthread_mutex_lock(&gmu); Ctx *c = cur; cur = NULL; pthread_mutex_unlock(&gmu); if (!c) return;
   pthread_mutex_lock(&c->mu); if (!c->partial || c->tor) cache_save(c); c->stop = 1; pthread_cond_broadcast(&c->cv);
   fprintf(stderr, "[seekprev] closed: %d pictures, %d none, %ld KB read in %.0f s, %.0f ms CPU each\n", c->got, c->fails, c->bytes / 1024, mono() - c->t0, c->meanMs); pthread_mutex_unlock(&c->mu); ctx_drop(c);
   for (int i = 0; i < NTEX; i++) texKA[i] = -1; shownK = -1; }
@@ -450,9 +451,9 @@ static void link_for(Ctx *c, double mbps);
 static void reuse_start(Ctx *c);
 static Ctx *ctx_make(MkvSession *m, const char *key, int partial, int prep, double off) {
   static MkvSession *said; int nk = mkv_key_count(m); if (nk < 4) { if (said != m) { said = m; fprintf(stderr, "[seekprev] waiting: %d keyframes known\n", nk); } return NULL; } char codec[32]; unsigned char *pv = NULL; long pl = 0; int vt = mkv_video_track(m, codec, sizeof codec, &pv, &pl); if (vt != 1) { if (said != m) { said = m; fprintf(stderr, "[seekprev] the video can't be read as stored (%d)\n", vt); } return NULL; }
-  Ctx *c = calloc(1, sizeof *c); if (!c) return NULL; c->kt = calloc(nk, sizeof *c->kt); c->e = calloc(nk, sizeof *c->e); if (!c->kt || !c->e) { free(c->kt); free(c->e); free(c); return NULL; }
+  Ctx *c = calloc(1, sizeof *c); if (!c) { free(pv); return NULL; } c->kt = calloc(nk, sizeof *c->kt); c->e = calloc(nk, sizeof *c->e); if (!c->kt || !c->e) { free(pv); free(c->kt); free(c->e); free(c); return NULL; }
   for (int i = 0; i < nk; i++) { mkv_key_time(m, i, &c->kt[i]); c->kt[i] += off; } /* (off: another copy of the film, its times as the film's) */
-  if (pl > 0) { c->priv = malloc(pl); if (c->priv) { memcpy(c->priv, pv, pl); c->privLen = pl; } }
+  if (pl > 0 && pv) { c->priv = pv; c->privLen = pl; } else free(pv);
   int mb = plat_mem_total_mb();
 #ifdef SB_PHONE
   c->W = prep == 2 ? 480 : mb >= 6000 ? 320 : 256; /* (a download's: a TV's size, for when it is cast to one) */
@@ -513,6 +514,7 @@ static void ctx_state(Ctx *c, double pos, double dur, double ahead, int bufferin
   if (buffering && !c->buffering && !paused && steady && now - c->seekAt > 3) { c->bufBack = c->bufBack > 0 ? fmin(300, c->bufBack * 2) : 30; c->fillUntil = now + c->bufBack; c->playSince = now; fprintf(stderr, "[seekprev] the film stalled: no fill for %.0f s\n", c->bufBack); } /* (a stall while it plays: the readers step back, longer each time) */
   if (paused && !c->paused && (!c->partial || c->tor)) cache_save(c); /* (paused: what's made kept, in case the app goes) */
   c->prevAhead = c->ahead; c->pos = pos; c->dur = dur; c->ahead = ahead; c->buffering = buffering; c->paused = paused; c->lastTick = now;
+  if (c == cur) __atomic_store_n(&curBusy, buffering || (ahead >= 0 && ahead < 18), __ATOMIC_RELAXED);
   if (c->tor) { int ok = (paused || (ahead >= 30 && !buffering)) && !(sp_metered && sp_metered()); if (ok) { if (!c->torSince) c->torSince = now; } else c->torSince = 0; /* (a torrent: far pieces once it plays steadily, its buffer full for 8 s, or paused: nothing playing to starve) */
     int go = c->torSince && (paused || now - c->torSince >= 8) && now - c->seekAt >= 5 && c->torOut < SPREAD && (c->capBytes <= 0 || c->bytes < c->capBytes);
     if (go != c->torGo) { c->torGo = go; fprintf(stderr, "[seekprev] torrent: %s (%d far pictures)\n", go ? "steady, reading further pieces" : "only what's downloaded", c->torOut); } }

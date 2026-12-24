@@ -3,10 +3,11 @@
 #ifndef SB_APP_H
 #define SB_APP_H
 #include <stdint.h>
+#include <time.h>
 #include "core/anim.h"
 #include "core/stremio.h"
 
-typedef enum { SCR_LOGIN = 0, SCR_HOME, SCR_DISC, SCR_LIB, SCR_DETAIL, SCR_SIM, SCR_SEARCH, SCR_SET, SCR_N } Scr;
+typedef enum { SCR_LOGIN = 0, SCR_HOME, SCR_DISC, SCR_LIB, SCR_DETAIL, SCR_SIM, SCR_SEARCH, SCR_SET, SCR_MOVIES, SCR_SERIES, SCR_ANIME, SCR_PLATFORM, SCR_N } Scr; /* (Stremio Claude: its own tabs and the platform page) */
 typedef struct {
   void (*enter)(const void *params);
   void (*leave)(void);
@@ -95,6 +96,7 @@ void  app_clock_flash(void);   /* the bar's clock pill brightens once */
 void  accent_fade_time(float s); /* how long a new accent takes to fade in (0: the usual 0.75 s) */
 int   app_clock_12(void); /* Settings › Appearance › Clock: 12-hour (3:30 PM) rather than 24-hour (15:30) */
 void  app_fmt_hm(int h, int m, char *out, size_t cap); /* a time of day as that setting says */
+void  app_localtime(time_t t, struct tm *out); /* the time of day and the day by the TV's own offset, not the C library's (platform/plat.h) */
 void  app_clock_draw(float right, float y, float alpha); /* the pages' clock, its right edge at x (the player's too) */
 void  app_clock_top(void); /* the bar's clock over the start screen and the guide (main, last) */
 void  app_clock_face_next(void);   /* the next app_clock_draw shows the face of the one watching in its pill (the player) */
@@ -107,9 +109,15 @@ float app_hold_k(double since);        /* 0..1 of a hold begun then, on the same
 #define NAV_SEARCH 1
 #define NAV_DISC 2
 #define NAV_HOME 3
-#define NAV_LIB 4
-#define NAV_FACE 5      /* the face of the one watching, beside Search (only with profiles: screens/whos.c) */
-typedef struct { int idx, active; int want; double swAt; Nudge nudge; Tween px, pw, pill; float pillShown; Tween cornerF[2], cornerS[2], dotK[2]; Tween setRot; float chipX[6], chipW[6]; int laidOut; } TopNav;
+#define NAV_MOV 4       /* (Stremio Claude) Films, Series and Anime: tabs of their own */
+#define NAV_SER 5
+#define NAV_LIB 6
+#define NAV_ANIME 7
+#define NAV_TAB_LAST NAV_ANIME   /* the tabs: NAV_DISC..NAV_TAB_LAST */
+#define NAV_TABS (NAV_TAB_LAST - NAV_DISC + 1)
+#define NAV_FACE 8      /* the face of the one watching, beside Search (only with profiles: screens/whos.c) */
+#define NAV_COUNT (NAV_FACE + 1)
+typedef struct { int idx, active; int want; double swAt; Nudge nudge; Tween px, pw, pill; float pillShown; Tween cornerF[2], cornerS[2], dotK[2]; Tween setRot; float chipX[NAV_COUNT], chipW[NAV_COUNT]; int laidOut; } TopNav;
 extern TopNav topNav;
 void topnav_focus(void);
 void topnav_draw(void);
@@ -155,5 +163,10 @@ void app_quit(void);
 int  app_quitting(void);
 
 /* the page colour */
-#define PAGE RGB(12, 11, 17)
+extern uint32_t g_page; /* (Stremio Claude) the page's colour: RGB(12, 11, 17), a platform's own while its page shows */
+#define PAGE g_page
+#define PAGE_DEFAULT RGB(12, 11, 17)
+/* (Stremio Claude) a platform's look: its page colour and accent while it shows (NULL: the app's own again) */
+void app_theme(const uint32_t *acc4, uint32_t page);
+int  app_themed(void);
 #endif

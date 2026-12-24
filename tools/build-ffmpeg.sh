@@ -28,9 +28,10 @@ if [ "$(cat "$SRC/.sb-hevc-patch" 2>/dev/null)" != "$(shasum "$HPATCH" | cut -c1
 fi
 B="$W/build-$TARGET"; P="$W/prefix-$TARGET"
 # What the converter needs and nothing more: the DTS decoder (the core only is decoded, never the lossless XLL
-# extension), TrueHD / MLP, the AC3 encoder, the Matroska and MP4 readers, the MPEG-TS writer, the parsers and the
-# bitstream filters that turn Matroska's length-prefixed H.264 / HEVC into the start-code form MPEG-TS carries.
-COMPONENTS="--disable-everything --enable-decoder=dca,truehd,mlp --enable-encoder=ac3 --enable-demuxer=matroska,mov --enable-muxer=mpegts,adts \
+# extension), TrueHD / MLP, the AC3 and E-AC3 encoders (Settings > Audio > Converted sound: format), the Matroska and
+# MP4 readers, the MPEG-TS writer, the parsers and the bitstream filters that turn Matroska's length-prefixed H.264 /
+# HEVC into the start-code form MPEG-TS carries.
+COMPONENTS="--disable-everything --enable-decoder=dca,truehd,mlp --enable-encoder=ac3,eac3 --enable-demuxer=matroska,mov --enable-muxer=mpegts,adts \
   --enable-parser=dca,h264,hevc,ac3,aac,mlp --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,dca_core"
 # The H.264 and HEVC decoders too, for seek previews (LGPL as the rest, no scaler). In every build, releases too (the
 # owner's decision, 2026-11-13); SBD_PREVIEW=0 leaves them out, and a library without them simply has no previews.
