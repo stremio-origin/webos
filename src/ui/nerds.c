@@ -23,7 +23,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
-#define NL 18
+#define NL 20
 static char lines[NL][2][120]; static int nlines;
 static double cpuSum; static int cpuN, lastCalls, lastQuads; static Uint32 readAt;
 static volatile long long diskData, diskFree, diskTotal; static volatile int diskBusy; static Uint32 diskAt;
@@ -70,6 +70,7 @@ static void refresh(void) {
   long tb, pb; int tn; gfx_mem(&tb, &tn, &pb); add("GPU", "%ld MB in %d textures (%ld kept)", tb >> 20, tn, pb >> 20);
   if (diskData >= 0 && diskTotal > 0) { char a[24], f[24], t[24]; add("storage", "%s the app's · %s free of %s", sz(diskData, a, sizeof a), sz(diskFree, f, sizeof f), sz(diskTotal, t, sizeof t)); }
   else add("storage", "reading…");
+  add("settings", "%s", store_in_ram() ? "in RAM: lost at power off" : store_data_dir());
   float fps, p50, p95, worst, late; frames_live(&fps, &p50, &p95, &worst, &late);
   add("frames", "%.0f fps · %.1f / %.1f ms · worst %.0f", fps, p50, p95, worst);
   add("late", "%.1f %% of the last 240", late);

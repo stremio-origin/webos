@@ -5,6 +5,8 @@
 #include "cJSON.h"
 
 void store_init(const char *dataDir);
+void store_copy_to(const char *dir); /* before store_init: a second folder every state file is also written to, and read from when the first one's is gone or cut short */
+int  store_in_ram(void);             /* the data folder is in /tmp: nothing outlives the TV's power (it takes no file anywhere else) */
 /* string / number values under the top-level object (settings and the like) */
 const char *store_get(const char *key, const char *def);
 void        store_set(const char *key, const char *value);

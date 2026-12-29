@@ -7,10 +7,11 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <fcntl.h>
+#include <unistd.h>
 #include <dirent.h>
 #include <SDL2/SDL.h>
 
-static char dir[1024], path[1100];
+static char dir[1024], path[1100], copyDir[1024];
 /* two trees: the root (state.json: the device, the account, and the main profile, under today's keys) and, while an
    extra profile is in use, that person's own file. A person's keys (preferences, library, their own lists) read and
    write the person's tree then; every other key, and every key while main is in use, the root. With one profile
@@ -24,19 +25,42 @@ static char *read_all(const char *p, size_t *len) {
   fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
   char *b = malloc(n + 1); size_t got = fread(b, 1, n, f); fclose(f); b[got] = 0; if (len) *len = got; return b;
 }
-static int write_all(const char *p, const void *data, size_t len) {
+static int is_cache_path(const char *p);
+static int write_one(const char *p, const void *data, size_t len) {
   static unsigned seq; char tmp[1240]; snprintf(tmp, sizeof tmp, "%s.%u.tmp", p, __sync_add_and_fetch(&seq, 1)); /* the writer thread and the exit flush never share one */
   FILE *f = fopen(tmp, "wb"); if (!f) return 0;
-  size_t w = fwrite(data, 1, len, f); fclose(f);
+  size_t w = fwrite(data, 1, len, f); if (w == len && !is_cache_path(p) && (fflush(f) || fsync(fileno(f)))) w = len + 1; /* (on the disk before it takes the old one's name: a TV cut from the mains left an empty file, and with it no sign-in) */
+  if (fclose(f)) w = len + 1;
   if (w != len) { remove(tmp); return 0; }
   return rename(tmp, p) == 0;
 }
+/* a state file's place in the second folder (0: none, or not a state file) */
+static int copy_of(const char *p, char *out, size_t cap) {
+  size_t n = strlen(dir), l = strlen(p); if (!copyDir[0] || l < 6 || strncmp(p, dir, n) || p[n] != '/' || strchr(p + n + 1, '/') || strcmp(p + l - 5, ".json")) return 0;
+  return snprintf(out, cap, "%s%s", copyDir, p + n) < (int)cap; }
+static int write_all(const char *p, const void *data, size_t len) {
+  char c[1240]; int ok = write_one(p, data, len); if (copy_of(p, c, sizeof c) && write_one(c, data, len) && !ok) ok = 1; return ok; }
+static void remove_all(const char *p) { char c[1240]; remove(p); if (copy_of(p, c, sizeof c)) remove(c); }
+void store_copy_to(const char *d) { snprintf(copyDir, sizeof copyDir, "%s", d ? d : ""); }
+int store_in_ram(void) { return !strncmp(dir, "/tmp/", 5); }
+/* at start: the second folder gets each state file it lacks or has an older one of */
+static void copy_catch_up(void) {
+  DIR *d = copyDir[0] ? opendir(dir) : NULL; struct dirent *e; if (!d) return;
+  while ((e = readdir(d))) { char a[1300], b[1240]; struct stat sa, sb; snprintf(a, sizeof a, "%s/%s", dir, e->d_name);
+    if (!copy_of(a, b, sizeof b) || stat(a, &sa) || !S_ISREG(sa.st_mode) || (!stat(b, &sb) && sb.st_mtime >= sa.st_mtime && sb.st_size == sa.st_size)) continue;
+    size_t n; char *t = read_all(a, &n); if (t) { write_one(b, t, n); free(t); } }
+  closedir(d); }
 void store_init(const char *dataDir) {
   snprintf(dir, sizeof dir, "%s", dataDir); snprintf(path, sizeof path, "%s/state.json", dir); snprintf(R.path, sizeof R.path, "%s", path);
-  char *t = read_all(path, NULL); root = t ? cJSON_Parse(t) : NULL; free(t);
+  char *t = read_all(path, NULL); root = t ? cJSON_Parse(t) : NULL;
+  if (!root) { char b[1240]; int had = t && t[0]; if (had) { snprintf(b, sizeof b, "%s.bad", path); rename(path, b); }
+    if (copy_of(path, b, sizeof b)) { char *c2 = read_all(b, NULL); root = c2 ? cJSON_Parse(c2) : NULL; free(c2); if (root) { R.dirty = 1; fprintf(stderr, "[store] the settings read from their copy\n"); } }
+    if (!root && t) fprintf(stderr, "[store] the settings did not read (%s)\n", had ? "kept aside" : "an empty file"); }
+  free(t);
   if (!root) root = cJSON_CreateObject();
   R.j = root; R.stale = 1;
   char c[1100]; snprintf(c, sizeof c, "%s/cache", dir); mkdir(c, 0755);
+  if (!R.dirty) copy_catch_up(); /* (read from the copy: that one is the good one) */
 }
 const char *store_data_dir(void) { return dir; }
 /* a person's keys (see core/profiles.h): read and written in the person's own tree while an extra profile is in use */
@@ -97,10 +121,9 @@ void store_root_remove(const char *k) { if (tfind(&R, k)) { cJSON_DeleteItemFrom
 typedef struct CW { char path[1200]; unsigned char *data; size_t len; struct CW *next; } CW;
 static CW *cwHead, *cwTail; static pthread_mutex_t cwMu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t cwCv = PTHREAD_COND_INITIALIZER; static int cwThread; static int cwBusy; static pthread_cond_t cwDone = PTHREAD_COND_INITIALIZER;
 static void cache_prune_soon(int failed);
-static int is_cache_path(const char *p);
 static void *cw_run(void *a) { plat_thread_background(15); (void)a;
   for (;;) { pthread_mutex_lock(&cwMu); cwBusy = 0; pthread_cond_broadcast(&cwDone); while (!cwHead) pthread_cond_wait(&cwCv, &cwMu); CW *w = cwHead; cwHead = w->next; if (!cwHead) cwTail = NULL; cwBusy = 1; pthread_mutex_unlock(&cwMu);
-    if (!w->data) { remove(w->path); free(w); continue; } /* (a removal, in its turn after the writes before it) */
+    if (!w->data) { remove_all(w->path); free(w); continue; } /* (a removal, in its turn after the writes before it) */
     int ok = write_all(w->path, w->data, w->len), cache = is_cache_path(w->path); size_t n = w->len; free(w->data); free(w);
     if (cache) { static long written; written += (long)n; if (!ok) { fprintf(stderr, "[cache] a write failed (the disk full?): pruning now\n"); cache_prune_soon(1); written = 0; } else if (written > cache_cap_bytes() / 8 && cache_cap_bytes() > 0) { cache_prune_soon(0); written = 0; } } } /* (kept under its cap while running, not only at start) */
   return NULL; }
@@ -115,7 +138,7 @@ static void write_later(const char *path, unsigned char *own, size_t len) { /* o
 void store_writes_wait(void) { pthread_mutex_lock(&cwMu); while (cwThread && (cwHead || cwBusy)) pthread_cond_wait(&cwDone, &cwMu); pthread_mutex_unlock(&cwMu); }
 /* a file of the data folder removed after every write already on its way to it (a deleted profile's file is never
    written back by a write queued before the delete) */
-void store_remove_file(const char *path) { remove(path);
+void store_remove_file(const char *path) { remove_all(path);
   CW *w = malloc(sizeof *w); if (!w) return; snprintf(w->path, sizeof w->path, "%s", path); w->data = NULL; w->len = 0; w->next = NULL;
   pthread_mutex_lock(&cwMu); if (!cwThread) { pthread_mutex_unlock(&cwMu); free(w); return; }
   if (cwTail) cwTail->next = w; else cwHead = w; cwTail = w; pthread_cond_signal(&cwCv); pthread_mutex_unlock(&cwMu); }

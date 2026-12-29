@@ -6,7 +6,7 @@ APPID="${APPID:-tv.stremioorigin.app}"; TITLE="${TITLE:-Stremio Origin}"   # APP
 BIN="$ROOT/build/webos/stremioorigin"
 APPID="$APPID" "$ROOT/tools/build.sh" webos
 STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/app/assets"
+mkdir -p "$STAGE/app/assets" "$STAGE/app/storage"; chmod 775 "$STAGE/app/storage"; echo "The app keeps its settings here when the TV gives it no other place." > "$STAGE/app/storage/readme.txt" # (src/platform/webos/datadir.h)
 sed -e "s/\"id\": \"tv.stremioorigin.app\"/\"id\": \"$APPID\"/" -e "s/\"title\": \"Stremio Origin\"/\"title\": \"$TITLE\"/" "$ROOT/pkg/appinfo.json" > "$STAGE/app/appinfo.json"
 cp "$BIN" "$STAGE/app/stremioorigin"; chmod 755 "$STAGE/app/stremioorigin"
 if [ -f "$ROOT/build/webos/libsbengine.so" ]; then cp "$ROOT/build/webos/libsbengine.so" "$STAGE/app/"; else echo "note: no build/webos/libsbengine.so (tools/build-engine.sh webos): torrents will be unavailable"; fi
