@@ -1,4 +1,9 @@
 {
   "Dolby Vision for Blu-ray copies": "Dolby Vision pour les copies Blu-ray",
-  "Their picture is converted on this TV so it shows in Dolby Vision, not HDR10": "Leur image est convertie sur ce téléviseur pour s’afficher en Dolby Vision, et non en HDR10"
+  "Their picture is converted on this TV so it shows in Dolby Vision, not HDR10": "Leur image est convertie sur ce téléviseur pour s’afficher en Dolby Vision, et non en HDR10",
+  "Sound with Dolby Vision": "Son avec Dolby Vision",
+  "How the converted film is sent to the TV. If a soundbar gets stereo, try the other File choice": "Façon d’envoyer le film converti au téléviseur. Si la barre de son reçoit de la stéréo, essayez l’autre choix Fichier",
+  "File (DVB)": "Fichier (DVB)",
+  "File (ATSC)": "Fichier (ATSC)",
+  "Dolby Vision is sent another way here: the sound may reach a soundbar in stereo": "Dolby Vision est envoyé autrement ici : la barre de son peut recevoir de la stéréo"
 }

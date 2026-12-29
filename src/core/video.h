@@ -13,6 +13,9 @@ void   video_set_live(int on);               /* the source is a live broadcast: 
 /* a stream that can't seek by itself (one continuous local conversion): each seek loads "<base>?t=<seconds>" again,
    times count from that moment, the length is durSec */
 void   video_load_timed(const char *base, double durSec);
+/* the same in two steps: ready with its length known but nothing loaded, a video_seek may follow, then the one load, from there */
+void   video_timed_ready(const char *base, double durSec);
+void   video_timed_go(void);
 void   video_unload(void);                   /* releases the decoder now */
 void   video_play(void);
 void   video_pause(void);

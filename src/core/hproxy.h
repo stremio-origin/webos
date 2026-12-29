@@ -26,6 +26,17 @@ int  hls_conv_available(void);                                  /* the converter
 void hls_conv_start(const char *url, int audioOrd, int flags);  /* audioOrd among the file's audio tracks (-1 the first DTS / TrueHD) */
 int  hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *info); /* 0 opening, 1 ready (url to load), -1 failed (why) */
 void hls_conv_stop(void);
+/* The converted film as one plain MPEG-TS file, /h/<id>/file.ts?t=<seconds>, with a length and byte ranges, as a film's own
+   file is served: from HLS an LG TV decodes the sound itself and sends stereo PCM to a soundbar or receiver (no Atmos,
+   whatever the track holds), from a file it passes the bitstream on. The approach is Gausak's (PR #132).
+   hls_conv_file_url turns hls_conv_poll's address into that one (the base for video_load_timed); hls_conv_snap gives the
+   moment a stream asked from sec really starts at (its keyframe), so the times shown stay exact */
+int    hls_conv_file_url(const char *url, char *out, size_t cap);
+double hls_conv_snap(double sec);
+/* how file.ts announces a Dolby Digital (Plus) track: 1 the DVB way (type 0x06 and an AC-3 / enhanced AC-3 descriptor saying
+   "multichannel"; default), 0 as the TS writer does (ATSC 0x81 / 0x87, nothing about its channels) */
+void   hls_conv_file_dvb(int on);
+double hls_conv_file_given(void); /* seconds of film the current file.ts stream has given the TV so far */
 /* how the conversion kept pace since its start: segments made, their length, the time making them and the part of it
    spent waiting for the source's bytes (seconds) */
 void hls_conv_pace(int *made, double *len, double *wall, double *reading);

@@ -224,7 +224,13 @@ static int rss_mb(void) {
   FILE *f = fopen("/proc/self/statm", "r"); long a = 0, b = 0; if (f) { if (fscanf(f, "%ld %ld", &a, &b) != 2) b = 0; fclose(f); } return (int)(b * (sysconf(_SC_PAGESIZE) / 1024) / 1024);
 #endif
 }
-typedef struct Conv { unsigned id; int ord, flags, state, refs, running; volatile int stop, dead; char err[160]; Reader rd; SbdSrc *src; sbd_info info; pthread_mutex_t runMu; double t0; } Conv;
+/* file.ts: what the current stream (from the moment base) has given so far, so a request for a later byte goes on from there:
+   at[i] bytes in, the picture had reached t[i] seconds. top: the furthest byte given; end: the stream's real length once
+   it has been given whole (-1 not yet) */
+#define FM_N 1024
+#define FM_HEAD (8 << 20) /* up to here a range is answered by making the same bytes again, to the byte */
+typedef struct { double base; int on, n; long long at[FM_N], top, end; double t[FM_N]; } FileMap;
+typedef struct Conv { FileMap fm; unsigned id; int ord, flags, state, refs, running; volatile int stop, dead; char err[160]; Reader rd; SbdSrc *src; sbd_info info; pthread_mutex_t runMu; double t0; } Conv;
 static Conv *conv; static unsigned convN; /* the current one, under mu */
 static void conv_unref(Conv *c) { /* the last holder frees it (the run in progress, the opening thread, the current slot) */
   pthread_mutex_lock(&mu); int last = --c->refs == 0; pthread_mutex_unlock(&mu); if (!last) return;
@@ -275,7 +281,96 @@ void hls_conv_stop(void) {
 static int fd_write(void *ud, const unsigned char *p, int n) { /* one HTTP chunk per write (the muxer's 32 KB) */
   int fd = *(int *)ud; char h[16]; int hl = snprintf(h, sizeof h, "%x\r\n", n);
   return send_all(fd, h, (size_t)hl) && send_all(fd, p, (size_t)n) && send_all(fd, "\r\n", 2) ? n : -1; }
-static void conv_serve(int fd, unsigned id, const char *path, int head) {
+/* the moment a stream from sec starts at: the last indexed keyframe group at or before it (no index: as asked) */
+static double conv_snap(Conv *c, double sec) {
+  if (sec <= 0) return 0; if (!c->info.indexed || c->info.nseg < 1) return sec;
+  int a = 0, z = c->info.nseg - 1; while (a < z) { int m = (a + z + 1) / 2; if (D->seg_start(c->src, m) <= sec + 0.002) a = m; else z = m - 1; }
+  return D->seg_start(c->src, a); }
+double hls_conv_snap(double sec) {
+  pthread_mutex_lock(&mu); Conv *c = conv; if (c && c->state > 0) c->refs++; else c = NULL; pthread_mutex_unlock(&mu); if (!c) return sec;
+  double t = conv_snap(c, sec); conv_unref(c); return t; }
+int hls_conv_file_url(const char *url, char *out, size_t cap) {
+  const char *p = strstr(url, "/h/"), *q = p ? strchr(p + 3, '/') : NULL; if (!q) return 0;
+  int k = snprintf(out, cap, "%.*s/file.ts", (int)(q - url), url); return k > 0 && (size_t)k < cap; }
+/* The Dolby Digital (Plus) track as a DVB TV reads it (Gausak, PR #132): in each PMT (PID 0x1000, the writer's) the entry
+   0x81 / 0x87 becomes 0x06 with an AC-3 (0x6A, 0x44: full service, multichannel) or enhanced AC-3 (0x7A, 0xC4) descriptor,
+   its lengths and CRC made again */
+static volatile int fileDvb = 1;
+void hls_conv_file_dvb(int on) { fileDvb = on; }
+double hls_conv_file_given(void) { pthread_mutex_lock(&mu); double t = conv && conv->fm.n ? conv->fm.t[conv->fm.n - 1] - conv->fm.base : 0; pthread_mutex_unlock(&mu); return t; }
+static unsigned crc32_mpeg(const unsigned char *p, int n) {
+  unsigned c = 0xFFFFFFFFu; while (n--) { c ^= (unsigned)*p++ << 24; for (int i = 0; i < 8; i++) c = c & 0x80000000u ? c << 1 ^ 0x04C11DB7u : c << 1; } return c; }
+static int pmt_ac3_dvb(unsigned char *t) {
+  static const unsigned char D[4] = { 0x6A, 0x02, 0x80, 0x44 }, DE[4] = { 0x7A, 0x02, 0x80, 0xC4 };
+  if (t[0] != 0x47 || !(t[1] & 0x40) || (((t[1] & 0x1f) << 8) | t[2]) != 0x1000 || (t[3] & 0x30) != 0x10) return 0;
+  unsigned char *sec = t + 5 + t[4]; if (sec + 12 > t + 188 || sec[0] != 0x02) return 0;
+  int sl = ((sec[1] & 0x0f) << 8) | sec[2], end = 3 + sl; if (sl < 13 || sec + end + 4 > t + 188) return 0;
+  int at = 12 + (((sec[10] & 0x0f) << 8) | sec[11]);
+  while (at + 5 <= end - 4) {
+    int type = sec[at], eil = ((sec[at + 3] & 0x0f) << 8) | sec[at + 4], de = at + 5 + eil; if (de > end - 4) return 0;
+    if (type == 0x81 || type == 0x87) {
+      sec[at] = 0x06; memmove(sec + de + 4, sec + de, (size_t)(end - de)); memcpy(sec + de, type == 0x87 ? DE : D, 4);
+      eil += 4; sec[at + 3] = (unsigned char)(0xf0 | eil >> 8); sec[at + 4] = (unsigned char)eil;
+      sl += 4; end += 4; sec[1] = (unsigned char)((sec[1] & 0xf0) | sl >> 8); sec[2] = (unsigned char)sl;
+      unsigned c = crc32_mpeg(sec, end - 4); for (int i = 0; i < 4; i++) sec[end - 4 + i] = (unsigned char)(c >> (24 - 8 * i));
+      return 1; }
+    at = de; }
+  return 0; }
+/* file.ts's bytes on their way out: skip, the first ones left out (made again only to reach the byte asked); left, how many
+   the request still wants; each step of the way noted in the map */
+typedef struct { int fd; Conv *c; const sbd_stats *st; long long pos, skip, left, step; int dvb, tn; long mended; unsigned char tail[188], buf[188 * 64]; } FileOut; /* tail: a TS packet cut between two writes waits for its end */
+static int file_put(FileOut *o, const unsigned char *p, int n) {
+  int m = n;
+  if (o->skip) { int k = o->skip < m ? (int)o->skip : m; o->skip -= k; p += k; m -= k; }
+  if (m > o->left) m = (int)o->left;
+  if (m > 0 && !send_all(o->fd, p, (size_t)m)) return -1;
+  o->left -= m; o->pos += m;
+  pthread_mutex_lock(&mu); FileMap *f = &o->c->fm; if (o->pos > f->top) f->top = o->pos;
+  if (m > 0 && f->n < FM_N && o->st->last > 0 && (!f->n || o->pos >= f->at[f->n - 1] + o->step)) { f->at[f->n] = o->pos; f->t[f->n] = o->st->last; f->n++; }
+  pthread_mutex_unlock(&mu);
+  return o->left > 0 ? n : -1; } /* (all it asked for: the run stops) */
+static int file_write(void *ud, const unsigned char *p, int n) { /* in whole TS packets, each PMT mended on its way */
+  FileOut *o = ud; if (!o->dvb) return file_put(o, p, n);
+  for (int at = 0; at < n; ) {
+    memcpy(o->buf, o->tail, (size_t)o->tn); int k = (int)sizeof o->buf - o->tn; if (k > n - at) k = n - at;
+    memcpy(o->buf + o->tn, p + at, (size_t)k); at += k; int have = o->tn + k, whole = have / 188 * 188;
+    for (int i = 0; i < whole; i += 188) o->mended += pmt_ac3_dvb(o->buf + i);
+    o->tn = have - whole; memcpy(o->tail, o->buf + whole, (size_t)o->tn);
+    if (whole && file_put(o, o->buf, whole) < 0) return -1; }
+  return n; }
+static void file_serve(int fd, Conv *c, const char *nm, const char *req, int head) {
+  const char *tq = strstr(nm, "t="); double base = conv_snap(c, tq ? atof(tq + 2) : 0), from = base;
+  /* the length is not known before the end: said a little over what the whole film can take (the source's size and
+     MPEG-TS's own share), so no end is ever cut; the stream closes at its real end, and nothing is found past it */
+  long long len = c->rd.size > 0 ? c->rd.size + c->rd.size / 16 + (16 << 20) : 0, o = 0, last = len - 1; int range = 0;
+  const char *rg = strcasestr(req, "\r\nrange:");
+  if (rg) { rg += 8; while (*rg == ' ') rg++; long long a = 0, b = -1; int k = sscanf(rg, "bytes=%lld-%lld", &a, &b); if (k >= 1 && a >= 0) { range = 1; o = a; if (k == 2 && b >= a && b < last) last = b; } }
+  pthread_mutex_lock(&mu); FileMap *f = &c->fm; if (!f->on || f->base != base) { memset(f, 0, sizeof *f); f->on = 1; f->base = base; f->end = -1; }
+  int past = len <= 0 || o >= len || (f->end >= 0 && o >= f->end), beyond = 0; long long skip = 0;
+  if (o > 0 && o <= FM_HEAD) skip = o;                       /* near the start: the same bytes made again */
+  else if (o > 0 && o <= f->top) { for (int i = 0; i < f->n && f->at[i] <= o; i++) from = f->t[i]; } /* a place it had reached (a connection dropped): from that moment, a little earlier */
+  else if (o > 0) beyond = 1;                                /* a look ahead, or at the end: nothing there yet */
+  pthread_mutex_unlock(&mu);
+  char h[320];
+  if (past) { int k = snprintf(h, sizeof h, "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */%lld\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", len); send_all(fd, h, (size_t)k); return; }
+  int k = range ? snprintf(h, sizeof h, "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp2t\r\nAccept-Ranges: bytes\r\nContent-Range: bytes %lld-%lld/%lld\r\nContent-Length: %lld\r\nConnection: close\r\n\r\n", o, last, len, last - o + 1)
+                : snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nAccept-Ranges: bytes\r\nContent-Length: %lld\r\nConnection: close\r\n\r\n", len);
+  if (beyond) fprintf(stderr, "[dts] file from %.0f s: byte %lld asked, not reached yet: nothing given\n", base, o);
+  if (!send_all(fd, h, (size_t)k) || head || beyond) return; /* (the stream playing goes on untouched) */
+  pthread_mutex_lock(&mu); c->stop = 1; pthread_mutex_unlock(&mu); /* one run at a time: this request takes the place of the one before */
+  pthread_mutex_lock(&c->runMu); c->stop = c->dead;
+  pthread_mutex_lock(&mu); c->running = -1; pthread_mutex_unlock(&mu);
+  sbd_stats st; memset(&st, 0, sizeof st); char err[160] = ""; c->rd.stop = &c->stop;
+  FileOut w; memset(&w, 0, sizeof w); w.fd = fd; w.c = c; w.st = &st; w.pos = o; w.skip = skip; w.left = last - o + 1; w.step = len / FM_N + 1; w.dvb = fileDvb;
+  int r = D->run(c->src, -1, from, file_write, &w, &c->stop, &st, err, sizeof err);
+  if (r == 0 && w.tn) file_put(&w, w.tail, w.tn);
+  c->rd.stop = &c->dead;
+  pthread_mutex_lock(&mu); if (r == 0 && c->fm.base == base) c->fm.end = w.pos; c->running = -100; pthread_mutex_unlock(&mu);
+  fprintf(stderr, "[dts] file from %.0f s, byte %lld (at %.0f s): %s, %.1f MB, cpu %.1f s over %.0f s, sound announced %s (%ld)\n", base, o, from, r == 0 ? "to the end" : r == -2 ? "stopped" : err[0] ? err : "let go", st.bytes / 1048576.0, st.cpu, st.wall, w.dvb ? "the DVB way" : "as written", w.mended);
+  if (st.rpuBad || st.rpuOk) fprintf(stderr, "[dv] file: %ld RPUs converted, %ld left out, %ld enhancement-layer units dropped\n", st.rpuOk, st.rpuBad, st.elDropped);
+  pthread_mutex_unlock(&c->runMu);
+}
+static void conv_serve(int fd, unsigned id, const char *path, int head, const char *req) {
   Conv *c = conv_get(id); int seg = -1; double from = 0; const char *nm = strchr(path + 3, '/');
   if (!c || c->state <= 0 || !nm) { const char *b = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"; send_all(fd, b, strlen(b)); if (c) conv_unref(c); return; }
   nm++;
@@ -288,6 +383,7 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
     char h[200]; int hl = snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", k);
     send_all(fd, h, (size_t)hl); if (!head) send_all(fd, pl, k); free(pl); conv_unref(c); return;
   }
+  if (!strncmp(nm, "file.ts", 7)) { file_serve(fd, c, nm, req, head); conv_unref(c); return; }
   if (sscanf(nm, "%d.ts", &seg) != 1) { seg = -1; const char *t = strstr(nm, "t="); from = t ? atof(t + 2) : 0; if (strncmp(nm, "all.ts", 6)) { conv_unref(c); return; } }
   if (seg >= c->info.nseg || (seg >= 0 && !c->info.indexed)) { const char *b = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"; send_all(fd, b, strlen(b)); conv_unref(c); return; }
   /* the length is not known before the segment is made: sent in chunks, the last one saying it is complete */
@@ -321,7 +417,7 @@ static void *serve(void *a) {
   int fd = (int)(intptr_t)a; char req[8192]; size_t got = 0;
   while (got < sizeof req - 1) { ssize_t k = recv(fd, req + got, sizeof req - 1 - got, 0); if (k <= 0) break; got += (size_t)k; req[got] = 0; if (strstr(req, "\r\n\r\n")) break; }
   req[got] = 0; char method[8] = "", path[8192] = ""; unsigned id = 0; /* (a playlist's address of ours carries a whole address) */
-  if (sscanf(req, "%7s %8191s", method, path) == 2 && sscanf(path, "/h/%u/", &id) == 1) { conv_serve(fd, id, path, !strcmp(method, "HEAD")); close(fd); return NULL; }
+  if (sscanf(req, "%7s %8191s", method, path) == 2 && sscanf(path, "/h/%u/", &id) == 1) { conv_serve(fd, id, path, !strcmp(method, "HEAD"), req); close(fd); return NULL; }
   if (sscanf(path, "/s/%u", &id) == 1) {
     Ent e; int found = 0; pthread_mutex_lock(&mu); for (int i = 0; i < NENT; i++) if (ents[i].id == id) { e = ents[i]; found = 1; } pthread_mutex_unlock(&mu);
     if (found) {

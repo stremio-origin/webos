@@ -431,11 +431,17 @@ void video_live_rejoin(void) { resume.pause = 0;
   if (!url[0]) return; pthread_mutex_lock(&mu); int aud = S.curAud, txt = S.curTxt; S.pausedByUs = 0; pthread_mutex_unlock(&mu);
   fprintf(stderr, "[video] a live broadcast played again after a pause: joined where it is now\n"); resume.on = 1; resume.at = 0; resume.aud = aud; resume.txt = txt; start_load(); }
 void video_load(const char *u) { liveSrc = 0; resume.on = 0; resume.pause = 0; timed.on = 0; snprintf(url, sizeof url, "%s", u ? u : ""); start_load(); }
-void video_load_timed(const char *base, double durSec) { resume.pause = 0;
-  resume.on = 0; timed.on = 1; timed.off = 0; timed.dur = durSec; snprintf(timed.base, sizeof timed.base, "%s", base); snprintf(url, sizeof url, "%s?t=0", base); start_load();
-}
+static int timedPause; static Uint32 timedEndAt; /* a seek while paused: paused again at its first picture; since when a timed stream has stood at its end */
+void video_timed_ready(const char *base, double durSec) { resume.pause = 0; timedPause = 0; liveSrc = 0; stop_session();
+  resume.on = 0; timed.on = 1; timed.off = 0; timed.dur = durSec; snprintf(timed.base, sizeof timed.base, "%s", base); snprintf(url, sizeof url, "%s?t=0", base);
+  pthread_mutex_lock(&mu); S.st = VID_LOADING; S.dur = durSec; pthread_mutex_unlock(&mu); }
+void video_timed_go(void) { /* (a load from 0 taken back at once for one further on: the TV could answer the first with an error) */
+  if (!timed.on) return; double t = seekTarget; seekTarget = -1;
+  if (t > 0) { extern double hls_conv_snap(double); timed.off = hls_conv_snap(t); snprintf(url, sizeof url, "%s?t=%.3f", timed.base, timed.off); fprintf(stderr, "[video] the stream from %.0f s\n", timed.off); }
+  start_load(); }
+void video_load_timed(const char *base, double durSec) { video_timed_ready(base, durSec); video_timed_go(); }
 static void simple(const char *method) { char mid[64]; pthread_mutex_lock(&mu); snprintf(mid, sizeof mid, "%s", S.mediaId); pthread_mutex_unlock(&mu); if (!mid[0]) return; char b[160]; snprintf(b, sizeof b, "{\"mediaId\":\"%s\"}", mid); call(method, b, NULL, NULL); }
-void video_play(void) { resume.pause = 0; pthread_mutex_lock(&mu); S.pausedByUs = 0; if (S.st == VID_PAUSED) { S.st = VID_PLAYING; S.pos = pos_now(); posAt = SDL_GetTicks() / 1000.0; S.playing = 1; } pthread_mutex_unlock(&mu); simple("play"); if (rate != rateOn) send_rate(); } /* (a pause keeps the pipeline's speed: nothing sent again on resume) */
+void video_play(void) { resume.pause = 0; timedPause = 0; pthread_mutex_lock(&mu); S.pausedByUs = 0; if (S.st == VID_PAUSED) { S.st = VID_PLAYING; S.pos = pos_now(); posAt = SDL_GetTicks() / 1000.0; S.playing = 1; } pthread_mutex_unlock(&mu); simple("play"); if (rate != rateOn) send_rate(); } /* (a pause keeps the pipeline's speed: nothing sent again on resume) */
 /* the stream's own volume (0-100), reached over easeMs (the media service's own ease: no steps of ours) */
 int video_has_media(void) { pthread_mutex_lock(&mu); int h = S.mediaId[0] != 0; pthread_mutex_unlock(&mu); return h; }
 void video_set_volume(int pct, int easeMs) {
@@ -451,7 +457,8 @@ void video_pause(void) { pthread_mutex_lock(&mu); S.pos = pos_now(); posAt = SDL
 void video_seek(double sec) { if (sec < 0) sec = 0; pthread_mutex_lock(&mu); S.pos = sec; posAt = SDL_GetTicks() / 1000.0; hold_on(); pthread_mutex_unlock(&mu); seekTarget = sec; seekAt = SDL_GetTicks() + 350; }
 static void seek_now(double sec) {
   if (timed.on) { /* the stream starts again from there, with the tracks it had */
-    pthread_mutex_lock(&mu); int aud = S.curAud, txt = S.curTxt; pthread_mutex_unlock(&mu);
+    pthread_mutex_lock(&mu); int aud = S.curAud, txt = S.curTxt; if (S.pausedByUs) timedPause = 1; pthread_mutex_unlock(&mu);
+    { extern double hls_conv_snap(double); sec = hls_conv_snap(sec); } /* (the keyframe it will really start at: the times and the subtitles stay exact) */
     timed.off = sec; snprintf(url, sizeof url, "%s?t=%.3f", timed.base, sec); fprintf(stderr, "[video] the stream again from %.0f s\n", sec);
     resume.on = 1; resume.at = 0; resume.aud = aud; resume.txt = txt; start_load(); return; }
   seekWait = 1; seekWaitAt = SDL_GetTicks(); char mid[64]; pthread_mutex_lock(&mu); snprintf(mid, sizeof mid, "%s", S.mediaId); pthread_mutex_unlock(&mu); if (!mid[0]) return; char b[160]; snprintf(b, sizeof b, "{\"mediaId\":\"%s\",\"position\":%d}", mid, (int)(sec * 1000)); call("seek", b, NULL, NULL); }
@@ -547,6 +554,15 @@ void video_pump(void) {
   else if (again) apply_plane();
   if (died && url[0] && liveSrc) { fprintf(stderr, "[video] the pipeline died: a live broadcast, joined again where it is now\n"); resume.on = 1; resume.at = 0; resume.aud = aud; resume.txt = txt; start_load(); return; } /* (the old moment may be gone from its window) */
   if (died && url[0]) { fprintf(stderr, "[video] the pipeline died: loading the same source again at %.0f s\n", pos); resume.on = 1; resume.at = pos; resume.aud = aud; resume.txt = txt; resume.pause = diedPaused; start_load(); return; }
+  if (timed.on) { /* one continuous stream: its end is the known length (its bytes just stop there, and a TV may wait for more or call it an error) */
+    pthread_mutex_lock(&mu); int live = S.live, end = 0; double p = pos_now();
+    if (S.dur > 30 && S.st == VID_ERROR && p >= S.dur - 10) end = 1;
+    else if (S.dur > 30 && live && S.st != VID_ENDED && S.st != VID_ERROR && S.st != VID_PAUSED && p >= S.dur - 0.5) { if (!timedEndAt) timedEndAt = SDL_GetTicks() | 1; else if (SDL_GetTicks() - timedEndAt > 2500) end = 1; }
+    else timedEndAt = 0;
+    if (end) { S.playing = 0; S.ended = 1; S.error = 0; S.st = VID_ENDED; timedEndAt = 0; }
+    pthread_mutex_unlock(&mu);
+    if (end) fprintf(stderr, "[video] the stream reached its end\n");
+    else if (timedPause && live) { timedPause = 0; video_pause(); } }
   if (txtPending != -2 && loaded && !resume.on) video_select_text(txtPending);
   if (resume.on && loaded) { /* tracks first, then the position: a track change restarts the decode */
     resume.on = 0; if (resume.aud > 0) video_select_audio(resume.aud); if (resume.txt >= 0) video_select_text(resume.txt); if (resume.at > 1) { seek_now(resume.at); }
