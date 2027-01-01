@@ -45,16 +45,28 @@ void best_speed_cancel(void);          /* stops the downloads; cb is not called 
 int  best_on(void);                    /* the setting */
 
 /* ---- the score (pure: no state, unit-testable) ---- */
-typedef struct { const Stream *s; double sc, need, cap; int mute, nodec; char sum[192]; } BestRate;   /* mute: its text names only DTS / TrueHD and this TV can't decode it (converted: a soft preference); nodec: its picture won't decode here (AV1 without the decoder): left out while anything else can play */
+typedef struct { const Stream *s; double sc, need, cap, q; /* q: how good it looks and sounds here, whatever its speed */ int mute, nodec; char sum[192]; } BestRate;   /* mute: its text names only DTS / TrueHD and this TV can't decode it (converted: a soft preference); nodec: its picture won't decode here (AV1 without the decoder): left out while anything else can play */
 /* 0 = the stream is left out (a cam, an uncached debrid file, a thin swarm, above the panel) */
 int  best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, BestRate *out);
 /* the pick among n streams: the panel's own resolution first, then lower ones, each only among streams the line
    carries, and in each the ones whose sound plays here before the DTS / TrueHD-only ones; NULL when nothing is left. c NULL = the kept caps (or a 1080p panel), mbps < 0 = the measured speed */
 const Stream *best_pick(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps, BestRate *out);
+/* beside the pick, for the list: the one most likely to play without stopping (the margin between what it
+   can carry and what its video needs; past 4 times over all are as good, and the better one wins) and the one with the best
+   picture and sound this TV plays, however slow. Only among the streams best_pick would consider; NULL when none */
+void best_extremes(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps, BestRate *fast, BestRate *qual);
+/* beside the one playing (own, NULL none), which the person chose: pick[0] the best fit, [1] the surest, [2] the best
+   picture, each once, NULL when there is nothing to say. Nothing of a worse picture is called the best fit or the best
+   picture over it; while it is not keeping up (stopping) no torrent nearly as heavy is offered at all */
+void best_beside(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps, const Stream *own, int stopping, const Stream *pick[3]);
+/* whether a torrent keeps up with its video, in one short line ("Needs 1.6 MB/s · may stop, about 0.9 MB/s expected"):
+   0 nothing to say (not a torrent, its size or seeds unknown), 1 it should, 2 tight, 3 it probably won't */
+int  best_verdict(const Stream *s, double durMin, char *out, size_t cap);
 /* the running time used for bitrates: the title's own, else 45 min an episode, 110 a film */
 int  best_dur(const cJSON *meta, const char *type);
 /* the text a stream is read from (name or addon, title, file name), as the player reads it */
 void best_stream_info(const Stream *s, char *out, size_t cap);
+int  best_stream_seeds(const Stream *s);   /* a torrent's seeds as it says them; -1 when it does not say (or not a torrent) */
 /* the tags read from that text, as the player's info chips read them ("4K", "DV · HDR10", "EAC3 Atmos 5.1") */
 const char *best_res_of(const char *label);
 void best_hdr_of(const char *label, char *out, size_t cap);
@@ -64,7 +76,7 @@ void best_audio_of(const char *label, char *out, size_t cap);
    "12.1 GB  ·  484 seeds"), the release's name (the file's, else the title's line most like one; may be empty), and
    the one thing that matters most on this TV (warn, may be empty; out: it won't play here at all). c NULL = the kept
    caps; mbps < 0 = the measured speed; durMin <= 0 = a film's */
-typedef struct { char facts[128], meta[96], rel[256], warn[160]; int out; } BestFacts;
+typedef struct { char facts[128], meta[96], rel[256], warn[160]; int out; char verdict[128]; int vlv; /* best_verdict: does this torrent keep up with its video */ } BestFacts;
 void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, BestFacts *f);
 
 /* ---- choosing for Play ---- */

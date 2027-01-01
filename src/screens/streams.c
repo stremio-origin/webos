@@ -21,9 +21,11 @@
 #include "core/hit.h"
 #include "core/stremio.h"
 #include "core/json.h"
+#include "core/p2p.h"
+#include "core/store.h"
 
 #define MAXG 24
-#define MAXITEMS 151
+#define MAXITEMS 154 /* 150, the last one used and the pinned ones on top */
 #define PER_ADDON 150  /* an addon's own chip lists this many of its streams (40 before: an aggregator's later ones were never seen) */
 #define PER_ALL 40     /* "All" takes this many from each addon, as before: one big addon never fills it */
 #define STORE_MAX 1000 /* streams kept for the sheet in all, each about 6.6 KB: a pile of big addons stays within a few MB */
@@ -34,7 +36,7 @@
 #define CLIP_Y 280.0f
 #define LIST_PAD 14.0f /* the list starts this far under its clip: a held row's line runs outside the row, and the first one's top was cut */
 #define DS_MAX 16          /* a row's words: all of them (the owner: the stream info must show whole), 16 lines at most as a guard against a runaway text */
-enum { R_PLAIN, R_RESUME, R_BEST };
+enum { R_PLAIN, R_RESUME, R_BEST, R_FAST, R_QUAL }; /* R_FAST, R_QUAL: the one least likely to stop, and the best picture, when the best fit is neither */
 typedef struct { char name[96]; Stream *items; int n; int resume; } Group;
 static struct {
   int open, zone; /* 0 list, 1 chips */ Tween x, op; /* the panel's slide and fade: an even ease-out (the quick-tween curve put it all in the first two frames) */ Tween out; int closing; SGlass glass;
@@ -43,7 +45,9 @@ static struct {
   int filter, chipIdx; int chips[MAXG + 1]; int nchips; QT chipsX;
   const Stream *items[MAXITEMS]; int itemGroup[MAXITEMS], kind[MAXITEMS]; int n, idx; QT listY; Nudge nudge; FPill pill;
   float itemH[MAXITEMS], itemY[MAXITEMS], headY[MAXITEMS]; int laid; double nwAt[MAXITEMS]; double enterAt; /* the rows rise in one after another from here (opening, a new filter) */
-  const Stream *seen[MAXITEMS]; int nseen; char bestSum[192], resumeSum[192]; int bestShown;
+  const Stream *seen[MAXITEMS]; int nseen; char bestSum[192], resumeSum[192]; double resumeQ, bestQ, resumeNeed, bestNeed; /* how good the picture of the last used and of the suggested one is (BestRate.q) */ int bestShown;
+  const Stream *best; BestRate fast, qual; /* the suggested one, the surest, the best picture (in groups, never freed while listed) */
+  unsigned char vLv[MAXITEMS]; char vTx[MAXITEMS][128]; /* a torrent's verdict: whether it keeps up with its video (best_verdict), made with the row */
   /* the tabs: the focus highlight and the current tab's underline glide from tab to tab (in the row's own x) */
   FPill chipPill; QT ulX, ulW; int ulOn;
   Tween phA, msgA, spA; /* the waiting rows, the "none" words and the spinner fade in and out (never pop) */
@@ -56,27 +60,36 @@ static struct {
 int streams_open(void) { return S.open; }
 static void count_redo(void) { int n = 0; for (int g = 0; g < S.ng; g++) if (!S.groups[g].resume) n += S.groups[g].n; S.total = n; S.chipsLaid = 0; }
 static int count(void) { return S.total; }
-static void groups_clear(void) { for (int g = 0; g < S.ng; g++) free(S.groups[g].items); memset(S.groups, 0, sizeof S.groups); S.ng = 0; count_redo(); }
+static void groups_clear(void) { for (int g = 0; g < S.ng; g++) free(S.groups[g].items); memset(S.groups, 0, sizeof S.groups); S.ng = 0; S.best = S.fast.s = S.qual.s = NULL; count_redo(); }
 static void render_chips(void) { S.chipsLaid = 0;
   int curG = S.chipIdx < S.nchips ? S.chips[S.chipIdx] : -1; S.nchips = 0; S.chips[S.nchips++] = -1;
   for (int g = 0; g < S.ng; g++) if (S.groups[g].n && !S.groups[g].resume) S.chips[S.nchips++] = g;
   int k = 0; for (int i = 0; i < S.nchips; i++) if (S.chips[i] == curG) k = i; S.chipIdx = k;
 }
 static int was_seen(const Stream *s) { for (int i = 0; i < S.nseen; i++) if (S.seen[i] == s) return 1; return 0; }
+static int is_live(const char *t) { return !strcmp(t, "events") || !strcmp(t, "event") || !strcmp(t, "sport") || !strcmp(t, "sports") || !strcmp(t, "live") || !strcmp(t, "tv") || !strcmp(t, "channel"); } /* (a channel has no length or size to judge) */
 static void rebuild(void) {
   const Stream *sel = S.idx < S.n ? S.items[S.idx] : NULL; int selKind = S.idx < S.n ? S.kind[S.idx] : 0; double now = app_now();
   int n = 0; double nw[MAXITEMS];
-  for (int g = 0; g < S.ng && n < MAXITEMS - 1; g++) { if (!S.groups[g].n) continue; if (S.filter >= 0 && g != S.filter) continue;
+  for (int g = 0; g < S.ng && n < MAXITEMS - 3; g++) { if (!S.groups[g].n) continue; if (S.filter >= 0 && g != S.filter) continue;
     int lim = S.filter >= 0 || S.groups[g].n < PER_ALL ? S.groups[g].n : PER_ALL;
-    for (int i = 0; i < lim && n < MAXITEMS - 1; i++) { const Stream *s = &S.groups[g].items[i]; S.items[n] = s; S.itemGroup[n] = g; S.kind[n] = S.groups[g].resume ? R_RESUME : R_PLAIN;
+    for (int i = 0; i < lim && n < MAXITEMS - 3; i++) { const Stream *s = &S.groups[g].items[i]; S.items[n] = s; S.itemGroup[n] = g; S.kind[n] = S.groups[g].resume ? R_RESUME : R_PLAIN;
       nw[n] = was_seen(s) ? 0 : now; n++; } } /* rows new to the list fade in (never pop) */
-  /* best stream on: the pick for this TV right after the resume row */
+  /* best stream on, the pinned rows after the resume row: the pick for this TV, the one least likely to stop and the best
+     picture, each once. Nothing of a worse picture is suggested over what the person chose for this title, and nothing as
+     heavy when that one stopped here: only the surest, said as such */
+  S.best = S.fast.s = S.qual.s = NULL;
   if (best_on() && S.filter < 0 && n) { const Stream *list[MAXITEMS]; int m = 0; for (int i = 0; i < n; i++) if (S.kind[i] == R_PLAIN) list[m++] = S.items[i];
-    BestRate r; const Stream *b = m ? best_pick(list, m, best_dur(sb_meta_cached(S.type, S.id), S.type), NULL, -1, &r) : NULL;
-    if (b) { int at = S.kind[0] == R_RESUME ? 1 : 0; memmove(S.items + at + 1, S.items + at, (n - at) * sizeof *S.items); memmove(S.itemGroup + at + 1, S.itemGroup + at, (n - at) * sizeof *S.itemGroup);
+    int dm = best_dur(sb_meta_cached(S.type, S.id), S.type); BestRate r; S.best = m ? best_pick(list, m, dm, NULL, -1, &r) : NULL;
+    if (S.best) { snprintf(S.bestSum, sizeof S.bestSum, "%s", r.sum); S.bestQ = r.q; S.bestNeed = r.need; if (m > 1 && !is_live(S.type)) best_extremes(list, m, dm, NULL, -1, &S.fast, &S.qual); }
+    int own = S.kind[0] == R_RESUME, at = own; const Stream *px[3] = { S.best, S.fast.s, S.qual.s }; const int pk[3] = { R_BEST, R_FAST, R_QUAL };
+    double got; int slow = 0; if (own && !p2p_seen(S.items[0]->url, &got, &slow)) slow = 0;
+    if (own && S.best && (S.bestQ <= S.resumeQ + 1 || (slow && S.best->p2p && S.bestNeed >= S.resumeNeed * 0.75))) px[0] = NULL;
+    if (own && S.qual.s && (S.qual.q <= S.resumeQ + 1 || (slow && S.qual.s->p2p && S.qual.need >= S.resumeNeed * 0.75))) px[2] = NULL;
+    for (int j = 0; j < 3; j++) { if (!px[j] || (own && !strcmp(px[j]->url, S.items[0]->url)) || (j && px[j] == px[0]) || (j == 2 && px[2] == px[1])) continue;
+      memmove(S.items + at + 1, S.items + at, (n - at) * sizeof *S.items); memmove(S.itemGroup + at + 1, S.itemGroup + at, (n - at) * sizeof *S.itemGroup);
       memmove(S.kind + at + 1, S.kind + at, (n - at) * sizeof *S.kind); memmove(nw + at + 1, nw + at, (n - at) * sizeof *nw);
-      S.items[at] = b; S.itemGroup[at] = -1; S.kind[at] = R_BEST; nw[at] = S.bestShown || was_seen(b) ? 0 : now; S.bestShown = 1; n++;
-      snprintf(S.bestSum, sizeof S.bestSum, "%s", r.sum); } }
+      S.items[at] = px[j]; S.itemGroup[at] = -1; S.kind[at] = pk[j]; nw[at] = pk[j] != R_BEST || S.bestShown || was_seen(px[j]) ? 0 : now; if (pk[j] == R_BEST) S.bestShown = 1; at++; n++; } }
   for (int i = 0; i < n; i++) { if (nw[i] == 0) { /* kept rows keep their fade */ int k = -1; for (int j = 0; j < S.n; j++) if (S.items[j] == S.items[i] && S.kind[j] == S.kind[i]) { k = j; break; } S.nwAt[i] = k >= 0 ? S.nwAt[k] : 0; } else S.nwAt[i] = nw[i]; }
   S.n = n; S.nseen = 0; for (int i = 0; i < n && S.nseen < MAXITEMS; i++) S.seen[S.nseen++] = S.items[i];
   int k = -1; if (sel) for (int i = 0; i < S.n; i++) if (S.items[i] == sel && S.kind[i] == selKind) k = i;
@@ -102,7 +115,7 @@ static float sheet_x(void) { return app_rtl() ? 0 : SB_W - SW; }
 static char emptyNote[200]; /* said instead of "No streams found." (an episode that has not aired) */
 void streams_empty_note(const char *t) { snprintf(emptyNote, sizeof emptyNote, "%s", t ? t : ""); }
 void streams_show(const char *type, const char *id, const char *vid, const char *title, const char *epLabel) {
-  emptyNote[0] = 0;
+  emptyNote[0] = 0; best_set_langs(store_get("defaultAudioTrack", ""), store_get("subsLang", "")); /* (the person's languages, as Play's own pick) */
   char k[160]; snprintf(k, sizeof k, "%s|%s", type, vid);
   float cur = S.closing ? S.out.v : S.open ? S.op.v : 0; S.open = 1; S.closing = 0; S.zone = 0; if (app_overlay != &sheet) sUnder = app_overlay; app_overlay = &sheet; /* (over All channels: it has the keys again after) */
   /* from closed: it slides in once with its glass baked; reopened mid-close: the slide just turns back */
@@ -114,7 +127,7 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
   if (!strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < 600) { render_chips(); rebuild(); return; }
   snprintf(S.key, sizeof S.key, "%s", k); S.t = app_now(); S.n = 0; S.idx = 0; S.nseen = 0; S.bestShown = 0; groups_clear(); snprintf(S.type, sizeof S.type, "%s", type); snprintf(S.id, sizeof S.id, "%s", id); snprintf(S.vid, sizeof S.vid, "%s", vid);
   S.filter = -1; S.chipIdx = 0; S.nchips = 0; S.tok++; S.loading = 1; qt_set(&S.chipsX, 0); qt_set(&S.listY, 0);
-  Stream r; if (sb_resume_stream(id, vid, &r)) { Stream x = r; /* (it keeps its addon: played again, it is remembered as that addon's, not as "Last used") */ snprintf(x.name, sizeof x.name, "%s", T("Resume last stream")); S.resumeSum[0] = 0; { BestRate br; memset(&br, 0, sizeof br); best_rate(&r, NULL, -1, 100, &br); snprintf(S.resumeSum, sizeof S.resumeSum, "%s", br.sum); } /* its specs laid out as the best fit's are */
+  Stream r; if (sb_resume_stream(id, vid, &r)) { Stream x = r; /* (it keeps its addon: played again, it is remembered as that addon's, not as "Last used") */ snprintf(x.name, sizeof x.name, "%s", T("Resume last stream")); S.resumeSum[0] = 0; { BestRate br; memset(&br, 0, sizeof br); S.resumeQ = best_rate(&r, NULL, -1, best_dur(sb_meta_cached(S.type, S.id), S.type), &br) ? br.q : -1e9; S.resumeNeed = br.need; snprintf(S.resumeSum, sizeof S.resumeSum, "%s", br.sum); } /* its specs laid out as the best fit's are */
     add(&x, 1, 0, T("Last used"), 1); }
   else rebuild();
   S.pend = S.asked = 0; S.left[0] = S.leftOld[0] = 0; tween_set(&S.leftA, 0); /* (a new list: its own count) */
@@ -139,8 +152,14 @@ static void play(int i) { const Stream *s = S.items[i]; fpill_press(&S.pill);
 #define INFO_M 64.0f   /* the screen's safe margin */
 static const char *INFO_LBL[3] = { "Name", "Description", "File" };
 static const char *info_text(const Stream *s, int i) { return i == 0 ? s->name : i == 1 ? s->title : s->filename; }
-static const char *info_title(void) { return S.idx < S.n && S.kind[S.idx] == R_RESUME ? T("Resume last stream") : T("Best fit for this TV"); } /* the details panel's heading: the row it came from */
-static void info_sub(const Stream *s, char *out, size_t cap) { const char *sum = S.idx < S.n && S.kind[S.idx] == R_RESUME ? S.resumeSum : S.bestSum; snprintf(out, cap, "%s%s%s", s->addon, s->addon[0] && sum[0] ? "  \xc2\xb7  " : "", sum); }
+/* a pinned row's words: what it is best at, the best fit said to be the surest or the best picture too when it is */
+static const char *pin_name(int kind) { static char b[200];
+  if (kind == R_FAST) return S.fast.s == S.qual.s ? T("Least likely to stop, and best quality") : T("Least likely to stop"); if (kind == R_QUAL) return T("Best quality");
+  int f = S.fast.s && S.fast.s == S.best, q = S.qual.s && S.qual.s == S.best;
+  snprintf(b, sizeof b, "%s%s%s%s%s", T("Best fit for this TV"), f ? "  \xc2\xb7  " : "", f ? T("Least likely to stop") : "", q ? "  \xc2\xb7  " : "", q ? T("Best quality") : ""); return b; }
+static const char *pin_sum(int kind) { return kind == R_RESUME ? S.resumeSum : kind == R_FAST ? S.fast.sum : kind == R_QUAL ? S.qual.sum : S.bestSum; }
+static const char *info_title(void) { return S.idx < S.n && S.kind[S.idx] == R_RESUME ? T("Resume last stream") : pin_name(S.idx < S.n ? S.kind[S.idx] : R_BEST); } /* the details panel's heading: the row it came from */
+static void info_sub(const Stream *s, char *out, size_t cap) { const char *sum = pin_sum(S.idx < S.n ? S.kind[S.idx] : R_BEST); snprintf(out, cap, "%s%s%s", s->addon, s->addon[0] && sum[0] ? "  \xc2\xb7  " : "", sum); }
 /* the widest line of some words (each of their lines measured alone) */
 static float lines_w(const char *t, int px, int wt) { float m = 0; char b[600]; const char *p = t;
   while (*p) { const char *e = strchr(p, '\n'); size_t l = e ? (size_t)(e - p) : strlen(p); if (l >= sizeof b) l = sizeof b - 1; memcpy(b, p, l); b[l] = 0; float w = text_width(b, px, wt, 0); if (w > m) m = w; if (!e) break; p = e + 1; }
@@ -198,7 +217,7 @@ static int key(int k) {
 /* the row's header line: the addon's name lines joined into one compact line */
 static void row_name(int i, char *out, size_t cap) {
   const Stream *s = S.items[i];
-  if (S.kind[i] == R_BEST) { snprintf(out, cap, "%s", T("Best fit for this TV")); return; }
+  if (S.kind[i] == R_BEST || S.kind[i] == R_FAST || S.kind[i] == R_QUAL) { snprintf(out, cap, "%s", pin_name(S.kind[i])); return; }
   if (S.kind[i] == R_RESUME) { snprintf(out, cap, "%s", s->name); return; }
   size_t o = 0; out[0] = 0; const char *p = s->name;
   while (*p) { const char *e = strchr(p, '\n'); size_t l = e ? (size_t)(e - p) : strlen(p); while (l && (*p == ' ' || *p == '\t' || *p == '\r')) { p++; l--; } while (l && (p[l - 1] == ' ' || p[l - 1] == '\t' || p[l - 1] == '\r')) l--;
@@ -206,13 +225,14 @@ static void row_name(int i, char *out, size_t cap) {
   if (!out[0]) snprintf(out, cap, "%s", s->addon);
 }
 static const char *row_desc(int i) {
-  const Stream *s = S.items[i]; if (S.kind[i] == R_BEST) return S.bestSum; if (S.kind[i] == R_RESUME && S.resumeSum[0]) return S.resumeSum;
+  const Stream *s = S.items[i]; if (S.kind[i] == R_BEST || S.kind[i] == R_FAST || S.kind[i] == R_QUAL) return pin_sum(S.kind[i]); if (S.kind[i] == R_RESUME && S.resumeSum[0]) return S.resumeSum;
   if (!s->url[0] && s->ext[0]) { static char b[600]; snprintf(b, sizeof b, "%s%s%s", s->title, s->title[0] ? "\n" : "", T("Open on another device")); return b; } /* a web page: it opens on the phone */
   return s->title; }
 #define NM_PX 27
 #define NM_LH 35.0f   /* 27px at 1.3 */
 #define DS_PX 26
 #define DS_LH 37.0f   /* 26px at 1.42 */
+#define VD_LH 38.0f   /* the verdict's line, a coloured dot and its words */
 #define ICO 26.0f     /* the play mark before the best and resume names, and its room */
 static float head_h(void) { return 26 + text_line_height(24) + 10; }
 static void layout(void) {
@@ -221,7 +241,8 @@ static void layout(void) {
     S.headY[i] = -1; if (S.filter < 0 && S.kind[i] == R_PLAIN && g != lastG) { S.headY[i] = y; y += head_h(); } if (S.kind[i] == R_PLAIN) lastG = g;
     char *nm = S.nm[i]; row_name(i, nm, sizeof S.nm[i]); const char *ds = row_desc(i); int ico = S.kind[i] != R_PLAIN;
     int nl = text_wrap_count(nm, LW - 48 - (ico ? ICO + 10 : 0), 2, NM_PX, 600, 0.2f), dl = ds[0] ? text_wrap_count(ds, LW - 48, DS_MAX, DS_PX, 400, 0) : 0;
-    S.itemY[i] = y; S.itemH[i] = 18 + nl * NM_LH + 8 + dl * DS_LH + 20; y += S.itemH[i] + 8; }
+    S.vLv[i] = (unsigned char)best_verdict(S.items[i], best_dur(sb_meta_cached(S.type, S.id), S.type), S.vTx[i], sizeof S.vTx[i]);
+    S.itemY[i] = y; S.itemH[i] = 18 + nl * NM_LH + 8 + dl * DS_LH + (S.vLv[i] ? VD_LH : 0) + 20; y += S.itemH[i] + 8; }
 }
 static void tick(float dt) {
   tween_tick(&S.x, dt > 0.034f ? 0.034f : dt); tween_tick(&S.op, dt > 0.034f ? 0.034f : dt); tween_tick(&S.out, dt); if (S.closing && !S.out.on && S.out.v <= 0) S.closing = 0;
@@ -369,7 +390,11 @@ static void draw(void) {
     float tx = rtl ? lx - 24 + nx : x0 + 24 + nx, ty = iy + 18 + ny; uint32_t nc = f ? ACC_FG : ACC3;
     if (ico) { icon_draw("play", rtl ? tx - ICO : tx, ty + (NM_LH - ICO) / 2 + 1, ICO, nc); tx += rtl ? -(ICO + 10) : ICO + 10; }
     int nl = text_draw_wrapped(nm, tx, ty + (NM_LH - text_line_height(NM_PX)) / 2, LW - 48 - (ico ? ICO + 10 : 0), 2, NM_PX, 600, nc, 0.2f, al, NM_LH); ty += nl * NM_LH + 8;
-    if (ds[0]) text_draw_wrapped(ds, rtl ? lx - 24 + nx : x0 + 24 + nx, ty + (DS_LH - text_line_height(DS_PX)) / 2, LW - 48, DS_MAX, DS_PX, 400, f ? ACC_FG : WHITE_A(204), 0, al, DS_LH);
+    int dn = 0; if (ds[0]) dn = text_draw_wrapped(ds, rtl ? lx - 24 + nx : x0 + 24 + nx, ty + (DS_LH - text_line_height(DS_PX)) / 2, LW - 48, DS_MAX, DS_PX, 400, f ? ACC_FG : WHITE_A(204), 0, al, DS_LH);
+    if (S.vLv[i]) { static const uint32_t DOT[4] = { 0, RGB(0x58, 0xd6, 0x8d), RGB(0xf5, 0xc0, 0x4a), RGB(0xf0, 0x65, 0x5a) }; float vy = ty + dn * DS_LH + 2, vx = rtl ? lx - 24 + nx : x0 + 24 + nx; /* does it keep up with its video */
+      if (f) gfx_circle(rtl ? vx - 9 : vx + 9, vy + VD_LH / 2, 9, 0xff101010); /* (on the accent plate the dot keeps its colour) */
+      gfx_circle(rtl ? vx - 9 : vx + 9, vy + VD_LH / 2, 6.5f, DOT[S.vLv[i]]);
+      text_draw(S.vTx[i], rtl ? vx - 28 : vx + 28, vy + (VD_LH - text_line_height(24)) / 2, 24, 600, f ? ACC_FG : WHITE_A(225), 0, LW - 48 - 28, al); }
     if (S.kind[i] != R_PLAIN && f) { float ha = (float)((now - S.restAt - 3) / 0.4); ha = ha < 0 ? 0 : ha > 1 ? 1 : ha; /* resting on it 3 s: how to see all of it, faint */
       if (S.holding || S.info) ha = 0;
       if (ha > 0) key_hint(rtl ? x0 + 24 + nx : x0 + LW - 24 + nx, iy + 18 + ny + NM_LH / 2, K_OK, T("Hold for details"), col_alpha(ACC_FG, 0.8f * ha), !rtl); /* the remote's OK, then what holding it does */

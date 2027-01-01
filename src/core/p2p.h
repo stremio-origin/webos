@@ -17,6 +17,10 @@ int  p2p_peer_line(char *out, int cap);         /* "12 peers · 2.4 MB/s" (" · 
 void p2p_pace(int playing, int buffering, double durationSec); /* the player, about once a second */
 void p2p_player_closed(void);                   /* torrents and their data go; the engine stays warm a while */
 void p2p_player_switching(void); /* another source inside the player: the torrent kept until the next one is known (reused when it is the same) */
+int  p2p_seen(const char *p2pUrl, double *mbps, int *slow); /* this torrent played here in the last two weeks: its best rate (Mbps), and whether it was too slow for its video */
+double p2p_expect(double guess); /* what a torrent never played here will give, from its listing and from what the last ones gave (p2pseen_expect) */
+int  p2p_dead(void); /* the engine gave the playing torrent up and nobody is left: only starting it again brings it back */
+int  p2p_struggling(void); /* the torrent playing now has kept its film waiting 12 s or more */
 int  p2p_moved_recently(void);                  /* the window changed place in the last 30 s (a USB drive went): a stream error then is worth one retry */
 void p2p_pump(void);
 void p2p_connections_changed(void);              /* Settings > Playback > Torrent connections changed: applied at once */

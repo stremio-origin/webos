@@ -1,0 +1,14 @@
+{
+"Least likely to stop": "La plus rapide",
+"Best quality": "La meilleure qualité",
+"Least likely to stop, and best quality": "La plus rapide et la meilleure qualité",
+"Needs {v} MB/s": "Demande {v} Mo/s",
+"too slow here last time": "trop lente ici la dernière fois",
+"played well here": "s’est bien lue ici",
+"few seeds, will stop": "peu de sources, va se couper",
+"should play without stopping": "devrait se lire sans coupure",
+"just enough, may stop": "tout juste, peut se couper",
+"will probably stop": "va sûrement se couper",
+"It can't keep up with this video now": "Elle ne suit pas cette vidéo en ce moment",
+"This source can't jump to {t}. Another one in Sources will": "Cette source ne peut pas aller à {t}. Choisissez-en une autre dans Sources"
+}
